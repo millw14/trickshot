@@ -19,7 +19,11 @@
   --color-ink-800: #070707;
   --color-ink-700: #0f0f0f;
   --color-line: #232323; /* decorative hairline */
-  --color-line-strong: #3a3a3a; /* control boundaries */
+  --color-line-strong: #3a3a3a; /* structural frames and dividers — decorative */
+  /* Interactive boundaries. Separate from `line-strong` because that one is
+     also the frame colour and has to stay dark for the look, while the edge
+     that says "this is a control" has to clear 3:1. This is 3.045:1 on black. */
+  --color-line-control: #5c5c5c;
 
   /* text — tx3 stays above 4.5:1 on black, which #6a6a6a would not */
   --color-tx: #ffffff;
@@ -92,6 +96,49 @@ body {
   outline-offset: 2px;
 }
 
+::selection {
+  background: var(--color-amber);
+  color: var(--color-ink-900);
+}
+
+input,
+textarea {
+  caret-color: var(--color-amber);
+}
+
+/* Autofill paints its own pale blue ground, which on this page is the one
+   surface the design does not control. */
+input:-webkit-autofill,
+input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--color-tx);
+  -webkit-box-shadow: 0 0 0 1000px var(--color-ink-900) inset;
+}
+
+/* The trader board scrolls, and the platform hands back a rounded light-grey
+   bar against true black. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line-control) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--color-ink-900);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--color-line-control);
+  border-radius: 0;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-amber);
+}
+
 /* The display face is a spray texture with one weight drawn.
    Asking for a bold synthesises it — a smeared double-strike, applied in the
    markup to user-supplied token names full of digits. This makes that
@@ -113,12 +160,12 @@ input[type="range"] {
 
 input[type="range"]::-webkit-slider-runnable-track {
   height: 2px;
-  background: var(--color-line-strong);
+  background: var(--color-line-control);
 }
 
 input[type="range"]::-moz-range-track {
   height: 2px;
-  background: var(--color-line-strong);
+  background: var(--color-line-control);
 }
 
 input[type="range"]::-webkit-slider-thumb {
@@ -130,6 +177,7 @@ input[type="range"]::-webkit-slider-thumb {
   border: 0;
   border-radius: 0;
   background: var(--color-amber);
+  box-shadow: 0 0 8px var(--color-amber);
 }
 
 input[type="range"]::-moz-range-thumb {
@@ -145,7 +193,7 @@ input[type="checkbox"] {
   -webkit-appearance: none;
   width: 12px;
   height: 12px;
-  border: 1px solid var(--color-line-strong);
+  border: 1px solid var(--color-line-control);
   background: var(--color-ink-900);
 }
 
@@ -241,6 +289,89 @@ input[type="checkbox"]:checked {
   background-size: 7px 7px;
   -webkit-mask-image: radial-gradient(ellipse at center, #000 10%, transparent 72%);
   mask-image: radial-gradient(ellipse at center, #000 10%, transparent 72%);
+}
+
+/* ----------------------------------------------------------------- chrome */
+
+/* Corner brackets.
+
+   Two pseudo-elements, four corners: `::before` draws the top and bottom
+   edges and masks out everything but their ends, `::after` does the same for
+   the sides. Drawn at `inset: 0` — the padding-box edge, INSIDE the frame's
+   own border — so a panel with `overflow-hidden` cannot clip them. Do not
+   "improve" this to `inset: -1px`. */
+.brackets::before,
+.brackets::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.brackets::before {
+  border-top: 1px solid var(--bracket, var(--color-line-control));
+  border-bottom: 1px solid var(--bracket, var(--color-line-control));
+  --cut: linear-gradient(
+    90deg,
+    #000 0 var(--bracket-len, 12px),
+    transparent var(--bracket-len, 12px) calc(100% - var(--bracket-len, 12px)),
+    #000 calc(100% - var(--bracket-len, 12px)) 100%
+  );
+  -webkit-mask-image: var(--cut);
+  mask-image: var(--cut);
+}
+
+.brackets::after {
+  border-left: 1px solid var(--bracket, var(--color-line-control));
+  border-right: 1px solid var(--bracket, var(--color-line-control));
+  --cut: linear-gradient(
+    180deg,
+    #000 0 var(--bracket-len, 12px),
+    transparent var(--bracket-len, 12px) calc(100% - var(--bracket-len, 12px)),
+    #000 calc(100% - var(--bracket-len, 12px)) 100%
+  );
+  -webkit-mask-image: var(--cut);
+  mask-image: var(--cut);
+}
+
+/* Ruler ticks: minor every 8px, major every 40px, hanging off the bottom of
+   whatever strip they are set on. Two gradients rather than an SVG, so the
+   spacing stays a number anyone can change. */
+.ticks-h {
+  background-image:
+    repeating-linear-gradient(90deg, var(--color-line-strong) 0 1px, transparent 1px 40px),
+    repeating-linear-gradient(90deg, var(--color-line) 0 1px, transparent 1px 8px);
+  background-repeat: repeat-x, repeat-x;
+  background-size:
+    100% 9px,
+    100% 5px;
+  background-position:
+    0 100%,
+    0 100%;
+}
+
+/* The same ruler stood on end, for a left rail. */
+.ticks-v {
+  background-image:
+    repeating-linear-gradient(180deg, var(--color-line-strong) 0 1px, transparent 1px 40px),
+    repeating-linear-gradient(180deg, var(--color-line) 0 1px, transparent 1px 8px);
+  background-repeat: repeat-y, repeat-y;
+  background-size:
+    9px 100%,
+    5px 100%;
+  background-position:
+    0 0,
+    0 0;
+}
+
+/* Diagonal hatch, for a cell that is empty rather than merely blank. */
+.hatch {
+  background-image: repeating-linear-gradient(
+    45deg,
+    var(--color-line) 0 1px,
+    transparent 1px 7px
+  );
 }
 
 /* ------------------------------------------------------------------ motion */

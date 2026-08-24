@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { Martian_Mono, Rubik_Spray_Paint } from "next/font/google";
 import { Analytics } from "@vercel/analytics/next";
+import { Boot } from "@/components/Boot";
+import { Rail } from "@/components/ui";
 import "./globals.css";
 
 /**
@@ -42,6 +44,10 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${mono.variable} ${graffiti.variable}`}>
       <body>
+        {/* First child on purpose: it ships an inline probe that runs during
+            parse, so a returning visitor never gets a frame of the gate they
+            already passed. Anything above it delays that probe. */}
+        <Boot />
         {/* The texture layer.
             Fixed and inert, over the whole viewport rather than per-section, so
             the grain does not restart or change density at a section boundary —
@@ -50,6 +56,7 @@ export default function RootLayout({
           aria-hidden
           className="grain scanlines pointer-events-none fixed inset-0 z-50"
         />
+        <Rail caption="trickshot // solana replay" />
         <main className="relative mx-auto w-full max-w-[1200px] px-4 sm:px-6">
           {children}
         </main>

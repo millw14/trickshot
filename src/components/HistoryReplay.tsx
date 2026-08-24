@@ -12,7 +12,15 @@ import {
 } from "@/lib/replay";
 import { usdCompact } from "@/lib/format";
 import { WalletReplay } from "./WalletReplay";
-import { Copy, cx, Label, Panel, PlayButton, Readout } from "./ui";
+import {
+  Copy,
+  cx,
+  Panel,
+  PlayButton,
+  Readout,
+  SectionHeader,
+  Stat,
+} from "./ui";
 
 /**
  * Replay for any token, reconstructed on demand.
@@ -128,7 +136,7 @@ export function HistoryReplay({
         */}
         <div
           aria-hidden
-          className="halftone pointer-events-none absolute -top-6 left-1/2 -z-10 h-[320px] w-[820px] max-w-[130vw] -translate-x-1/2 opacity-[0.18]"
+          className="halftone pointer-events-none absolute -top-6 left-1/2 -z-10 h-[320px] w-[820px] max-w-full -translate-x-1/2 opacity-[0.18]"
           style={{
             backgroundImage:
               "repeating-radial-gradient(circle at 50% 45%, rgba(255,255,255,0.55) 0 1px, transparent 1px 13px)",
@@ -231,7 +239,7 @@ export function HistoryReplay({
                 }
                 spellCheck={false}
                 autoComplete="off"
-                className="min-w-0 border border-line-strong bg-ink-900 px-3 py-2.5 font-mono text-[12px] text-tx placeholder:text-tx3 focus:border-amber"
+                className="min-w-0 border border-line-control bg-ink-900 px-3 py-2.5 font-mono text-[12px] text-tx placeholder:text-tx3 focus:border-amber"
               />
             </label>
             <label className="flex min-w-0 flex-1 flex-col gap-1.5">
@@ -247,7 +255,7 @@ export function HistoryReplay({
                 placeholder="whose trades to replay"
                 spellCheck={false}
                 autoComplete="off"
-                className="min-w-0 border border-line-strong bg-ink-900 px-3 py-2.5 font-mono text-[12px] text-tx placeholder:text-tx3 focus:border-amber"
+                className="min-w-0 border border-line-control bg-ink-900 px-3 py-2.5 font-mono text-[12px] text-tx placeholder:text-tx3 focus:border-amber"
               />
             </label>
           </div>
@@ -271,7 +279,7 @@ export function HistoryReplay({
             <button
               type="submit"
               disabled={loading || !mint.trim()}
-              className="cursor-pointer border border-line-strong px-5 py-2.5 font-mono text-[10px] tracking-[0.12em] text-tx2 uppercase transition-colors hover:border-amber hover:text-amber disabled:cursor-default disabled:border-line disabled:bg-transparent disabled:text-tx3"
+              className="cursor-pointer border border-line-control px-5 py-2.5 font-mono text-[10px] tracking-[0.12em] text-tx2 uppercase transition-colors hover:border-amber hover:text-amber disabled:cursor-default disabled:border-line disabled:bg-transparent disabled:text-tx3"
             >
               {loading ? "loading…" : readOnly ? "open" : "build_only"}
             </button>
@@ -293,33 +301,41 @@ export function HistoryReplay({
             </p>
           </div>
         )}
+        {/* `font-medium` throughout: signal is the lowest-contrast text token
+            on the page and drops further through the film overlay, and every
+            error on the site is set the same way. */}
         {history?.error && (
-          <p className="mt-4 border-t border-line pt-3 font-mono text-[11px] text-signal">
-            {history.error}
+          <p className="mt-4 border-t border-line border-l-2 border-l-signal pt-3 pl-3 font-mono text-[11px] font-medium text-signal">
+            error: {history.error}
           </p>
         )}
       </Panel>
       )}
 
       {readOnly && (loading || history?.error) && (
-        <Panel className="p-4">
-          {loading && (
-            <p className="font-mono text-[11px] text-tx3">Loading.</p>
-          )}
+        <Panel label="status" bodyClassName="p-4">
+          {loading && <Readout label="reading_chain" />}
           {history?.error && (
-            <p className="font-mono text-[11px] text-signal">{history.error}</p>
+            <p className="border-l-2 border-signal pl-3 font-mono text-[11px] font-medium text-signal">
+              error: {history.error}
+            </p>
           )}
         </Panel>
       )}
 
       {built.length > 0 && !history && (
         <section className="mt-8">
-          <div className="mb-3 flex items-baseline justify-between">
-            <Label>Already built</Label>
-            <span className="font-mono text-[10.5px] text-tx3">
-              redraws from cache in about two seconds
-            </span>
-          </div>
+          <SectionHeader
+            className="mb-3"
+            meta={
+              <>
+                <span className="tnum">{built.length}</span>
+                <span>redraws_from_cache ~2s</span>
+              </>
+            }
+          >
+            Already built
+          </SectionHeader>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {built.map((t) => (
               <button
@@ -327,8 +343,17 @@ export function HistoryReplay({
                 type="button"
                 onClick={() => void load(t.mint)}
                 title={t.mint}
-                className="group flex cursor-pointer items-center gap-3 border border-line bg-ink-800 p-3 text-left transition-colors hover:border-line-strong hover:bg-ink-700 focus-visible:border-amber"
+                /* The 2px left rail is the hover state the card lacked: a
+                   #232323 border going to #3a3a3a under a 0.22 grain is close
+                   to invisible, and a lit edge is not. */
+                className="group relative flex cursor-pointer items-center gap-3 border border-line bg-ink-800 p-3 pl-4 text-left transition-colors before:absolute before:inset-y-2 before:left-0 before:w-[2px] before:bg-line-strong hover:border-amber/50 hover:bg-ink-700 hover:before:bg-amber focus-visible:border-amber"
               >
+                <span
+                  aria-hidden
+                  className="pointer-events-none absolute top-2 right-2 font-mono text-[8.5px] tracking-[0.14em] text-amber opacity-0 transition-opacity group-hover:opacity-100"
+                >
+                  open_
+                </span>
                 <TokenMark image={t.image} symbol={t.symbol ?? t.name} />
                 <span className="flex min-w-0 flex-1 flex-col gap-1">
                   <span className="flex min-w-0 items-baseline gap-2">
@@ -336,17 +361,30 @@ export function HistoryReplay({
                       {t.name ?? t.symbol ?? "Unnamed"}
                     </span>
                     {t.symbol && t.name && (
-                      <span className="shrink-0 font-mono text-[10.5px] tracking-[0.08em] text-tx3">
+                      <span className="shrink-0 border border-line px-1 py-px font-mono text-[9px] tracking-[0.1em] text-tx3 uppercase">
                         {t.symbol}
                       </span>
                     )}
                   </span>
                   {/* Numbers a trader actually scans: how much happened, over
-                      how long, at what resolution it was drawn. */}
-                  <span className="tnum flex flex-wrap gap-x-3 font-mono text-[10.5px] text-tx3">
-                    <span>{compact(t.swaps)} swaps</span>
-                    <span>{duration(t.lastTs - t.firstTs)}</span>
-                    <span>{duration(t.interval)} bars</span>
+                      how long, at what resolution it was drawn. Fixed columns
+                      rather than a wrapping row, so the figures line up down
+                      the gallery instead of only within a card. */}
+                  <span className="tnum mt-1 grid grid-cols-3 gap-x-2 font-mono text-[10px]">
+                    <span className="truncate">
+                      <span className="text-tx2">{compact(t.swaps)}</span>
+                      <span className="text-tx3"> swaps</span>
+                    </span>
+                    <span className="truncate">
+                      <span className="text-tx2">
+                        {duration(t.lastTs - t.firstTs)}
+                      </span>
+                      <span className="text-tx3"> span</span>
+                    </span>
+                    <span className="truncate">
+                      <span className="text-tx2">{duration(t.interval)}</span>
+                      <span className="text-tx3"> bars</span>
+                    </span>
                   </span>
                 </span>
               </button>
@@ -357,106 +395,217 @@ export function HistoryReplay({
 
       {history && !history.error && (
         <>
-          {(history.name || history.symbol) && (
-            <div className="mt-4 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={back}
-                aria-label="Back to all tokens"
-                title="Back to all tokens"
-                className="-ml-1 cursor-pointer p-1 text-tx3 transition-colors hover:text-tx"
+          {/*
+            The identity bar. It used to render only for a token that had a
+            name, which took the only way back with it, and it dropped the
+            artwork the gallery had just used to identify the same token. The
+            mint, the pool and how the bars were drawn all belong here rather
+            than in a figure tile: they say WHAT is on screen, not how much of
+            it there is.
+          */}
+          <div className="mt-6 flex flex-wrap items-center gap-3 border-b border-line-strong pb-3">
+            <button
+              type="button"
+              onClick={back}
+              aria-label="Back to all tokens"
+              title="Back to all tokens"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 border border-line-control px-2 py-1.5 font-mono text-[9.5px] tracking-[0.12em] text-tx3 lowercase transition-colors hover:border-amber hover:text-amber"
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 16 16"
+                className="h-3 w-3"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
               >
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 16 16"
-                  className="h-4 w-4"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.75"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M10 3 5 8l5 5" />
-                </svg>
-              </button>
-              <span className="font-mono text-[17px] font-bold tracking-[-0.02em] text-tx">
-                {history.name ?? history.symbol}
+                <path d="M10 3 5 8l5 5" />
+              </svg>
+              all_tokens
+            </button>
+            <TokenMark
+              image={history.image}
+              symbol={history.symbol ?? history.name}
+            />
+            <span className="flex min-w-0 flex-col gap-1">
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="truncate font-mono text-[17px] font-bold tracking-[-0.02em] text-tx">
+                  {history.name ?? history.symbol ?? "Unnamed"}
+                </span>
+                {history.name && history.symbol && (
+                  <span className="shrink-0 border border-line-strong px-1.5 py-0.5 font-mono text-[9.5px] tracking-[0.1em] text-tx2 uppercase">
+                    {history.symbol}
+                  </span>
+                )}
               </span>
-              {history.name && history.symbol && (
-                <span className="font-mono text-[12px] text-tx3">
-                  {history.symbol}
+              <span className="flex min-w-0 items-center gap-2 font-mono text-[9.5px] tracking-[0.06em] text-tx3">
+                {/* The full mint where there is room for it, ends only where
+                    there is not. Copy is what people actually use to take it. */}
+                {/* `min-w-0` is what lets it clip at all: a flex item defaults
+                    to `min-width: auto` and refuses to shrink below the width
+                    of a 44-character address. */}
+                <span className="hidden min-w-0 truncate select-all sm:inline">
+                  {mint.trim()}
+                </span>
+                <span className="sm:hidden">
+                  {mint.trim().slice(0, 6)}…{mint.trim().slice(-6)}
+                </span>
+                <Copy value={mint.trim()} label="mint" />
+                {history.venue && (
+                  <span className="shrink-0">pool:{history.venue}</span>
+                )}
+                <span
+                  className={cx(
+                    "shrink-0 border px-1 py-px tracking-[0.1em] uppercase",
+                    history.exact
+                      ? "border-amber/40 text-amber"
+                      : "border-line-strong text-tx3",
+                  )}
+                >
+                  {history.exact ? "exact" : "sampled"}
+                </span>
+              </span>
+            </span>
+          </div>
+
+          {/* `gap-px` over a `bg-line` parent draws true shared 1px rules and
+              survives wrapping, which `divide-*` does not. */}
+          <div className="mt-4 grid grid-cols-2 gap-px border border-line bg-line sm:grid-cols-4">
+            <Stat
+              bare
+              className="bg-ink-800 px-3 py-2.5"
+              label="swaps"
+              value={compact(history.swaps ?? 0)}
+            />
+            <Stat
+              bare
+              className="bg-ink-800 px-3 py-2.5"
+              label="candles"
+              value={compact(history.candles.length)}
+            />
+            <Stat
+              bare
+              className="bg-ink-800 px-3 py-2.5"
+              label="bar_width"
+              value={duration(history.interval)}
+            />
+            <Stat
+              bare
+              className="bg-ink-800 px-3 py-2.5"
+              label="span"
+              value={duration(history.lastTs - history.firstTs)}
+            />
+          </div>
+
+          {/*
+            How many wallets were read and what the open positions are marked
+            at are the two questions a stats table has to answer before anyone
+            trusts a figure in it, and both were already on the board's type
+            and shown nowhere.
+          */}
+          <SectionHeader
+            className="mt-6"
+            meta={
+              <>
+                <span className="tnum">
+                  {board
+                    ? `${board.wallets} wallets_read`
+                    : ranking
+                      ? "reading"
+                      : "not_read"}
+                  {ranking && (
+                    <span className="blink ml-0.5 inline-block text-amber">
+                      _
+                    </span>
+                  )}
+                </span>
+                {board?.builtAt && (
+                  <span className="tnum">updated_{ago(board.builtAt)}_ago</span>
+                )}
+                {board?.price !== undefined && (
+                  <span className="tnum">mark {usdCompact(board.price)}</span>
+                )}
+                {!readOnly && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUpdating(true);
+                      void fetchBoard(mint.trim(), true)
+                        .then(setBoard)
+                        .finally(() => setUpdating(false));
+                    }}
+                    disabled={updating || ranking}
+                    className="cursor-pointer border border-line-control px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] text-tx2 uppercase transition-colors hover:border-amber hover:text-amber disabled:cursor-default disabled:border-line disabled:bg-transparent disabled:text-tx3"
+                  >
+                    {updating ? "updating…" : "update"}
+                  </button>
+                )}
+              </>
+            }
+          >
+            Traders
+          </SectionHeader>
+          {/* A minute-long wait gets the readout that was built for it, not a
+              grey sentence beside the control that started it. */}
+          {updating && (
+            <div className="mt-2 w-full max-w-[420px]">
+              <Readout label="reading_ranked_wallets" />
+            </div>
+          )}
+
+          <div className="mt-3">
+            {/*
+              The marker and the count are positioned against the INPUT, not
+              against this block: the empty-search note below is a sibling, and
+              centring them on a box that grows when it appears would slide the
+              count down over it.
+            */}
+            <div className="relative">
+              {/* The prompt marker says the box is a command line, and the
+                  count on the right is `found` — already computed, and until
+                  now only looked at when it was zero. */}
+              <span
+                aria-hidden
+                className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 font-mono text-[12px] leading-none text-amber"
+              >
+                &gt;
+              </span>
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="filter_by_address_or_name"
+                spellCheck={false}
+                className="w-full border border-line-control bg-ink-900 py-2 pr-20 pl-7 font-mono text-[12px] text-tx placeholder:text-tx3 focus:border-amber"
+              />
+              {q && (
+                <span className="tnum pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 font-mono text-[10px] text-tx3">
+                  {found} match{found === 1 ? "" : "es"}
                 </span>
               )}
             </div>
-          )}
-          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-5">
-            <Stat label="Swaps" value={compact(history.swaps ?? 0)} />
-            <Stat label="Candles" value={history.candles.length.toLocaleString()} />
-            <Stat label="Bar" value={duration(history.interval)} />
-            <Stat label="Span" value={duration(history.lastTs - history.firstTs)} />
-            <Stat
-              label="Bars from"
-              value={history.exact ? "every trade" : "sampled"}
-            />
-          </div>
-
-          <div className="mt-4 flex flex-wrap items-center gap-3">
-            <Label>Traders</Label>
-            <span className="font-mono text-[11px] text-tx3">
-              {board?.builtAt
-                ? `updated ${ago(board.builtAt)} ago`
-                : ranking
-                  ? "reading…"
-                  : "not read yet"}
-            </span>
-            {!readOnly && (
-            <button
-              type="button"
-              onClick={() => {
-                setUpdating(true);
-                void fetchBoard(mint.trim(), true)
-                  .then(setBoard)
-                  .finally(() => setUpdating(false));
-              }}
-              disabled={updating || ranking}
-              className="cursor-pointer border border-line-strong px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] text-tx2 uppercase hover:text-tx disabled:cursor-default disabled:border-line disabled:bg-transparent disabled:text-tx3"
-            >
-              {updating ? "updating…" : "update"}
-            </button>
-            )}
-            {updating && (
-              <span className="font-mono text-[11px] text-tx3">
-                reading each ranked wallet&rsquo;s new trades — a minute or so
-              </span>
-            )}
-          </div>
-
-          <div className="mt-3">
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="filter by address or name"
-              spellCheck={false}
-              className="w-full border border-line-strong bg-ink-900 px-3 py-2 font-mono text-[12px] text-tx placeholder:text-tx3"
-            />
             {query.trim() && found === 0 && (
               /**
                * A wallet absent from the board is not a wallet without a
                * history — the board is a shortlist, and plenty of real traders
                * never make it onto one. Replaying works for any address, so an
                * empty search offers that rather than a dead end.
+               *
+               * Dashed, because dashed means absence and solid means data —
+               * bordered the same way as a board row, it read as one.
                */
-              <div className="mt-2 flex flex-wrap items-center gap-3 border border-line px-3 py-2">
+              <div className="mt-2 flex flex-wrap items-center gap-3 border border-dashed border-line-strong bg-ink-900 px-3 py-2">
                 <span className="font-mono text-[11px] text-tx3">
                   {isAddress(query.trim())
-                    ? "Not on this board — it may not have been among the wallets read."
-                    : "No match on this board."}
+                    ? "not_on_this_board — it may not have been among the wallets read"
+                    : "no_match_on_this_board"}
                 </span>
                 {isAddress(query.trim()) && (
                   <button
                     type="button"
                     onClick={() => setPlaying({ wallet: query.trim() })}
-                    className="cursor-pointer border border-amber/40 bg-amber/10 px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] text-amber uppercase"
+                    className="cursor-pointer border border-amber/40 bg-amber/10 px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] text-amber uppercase transition-colors hover:bg-amber/20"
                   >
                     replay it anyway
                   </button>
@@ -467,14 +616,14 @@ export function HistoryReplay({
 
           <div className="mt-3 grid gap-4 lg:grid-cols-2">
             <Board
-              title="Made the most"
+              title="made_the_most"
               rows={top}
               loading={ranking}
-              tone="mint"
+              tone="amber"
               onPlay={(w, n) => setPlaying({ wallet: w, label: n })}
             />
             <Board
-              title="Lost the most"
+              title="lost_the_most"
               rows={bottom}
               loading={ranking}
               tone="signal"
@@ -491,10 +640,18 @@ export function HistoryReplay({
               board_failed: {board.error}
             </p>
           )}
+          {/*
+            Spray, not amber and not signal. Amber means "this control is on"
+            and signal sits directly under a column of red loss figures, where
+            it would read as one more number; spray is defined as type only and
+            is never a control, which is exactly what a caveat banner is.
+          */}
           {board?.truncated && (
-            <p className="mt-2 font-mono text-[10px] tracking-[0.1em] text-amber uppercase">
-              Top traders and worst traders list may be inaccurate — demo
-              purposes only
+            <p className="mt-3 flex flex-wrap items-baseline gap-2 border-l-2 border-spray bg-spray/5 px-3 py-2 font-mono text-[10px] tracking-[0.06em] text-tx2">
+              <span className="shrink-0 tracking-[0.14em] text-spray">
+                [ demo_data ]
+              </span>
+              top and bottom traders may be inaccurate — demo purposes only
             </p>
           )}
         </>
@@ -559,7 +716,9 @@ function TokenMark({ image, symbol }: { image?: string; symbol?: string }) {
 
   if (!src) {
     return (
-      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-sm border border-line bg-ink-900 font-mono text-[11px] font-bold tracking-[0.04em] text-tx3 uppercase">
+      /* The offset outline is the reference's double-ring HUD frame in one
+         utility, with no second element to keep in sync. */
+      <span className="flex h-11 w-11 shrink-0 items-center justify-center border border-line-strong bg-ink-900 font-mono text-[11px] font-bold tracking-[0.04em] text-tx3 uppercase outline outline-1 outline-offset-[3px] outline-line">
         {initials || "?"}
       </span>
     );
@@ -575,7 +734,7 @@ function TokenMark({ image, symbol }: { image?: string; symbol?: string }) {
       decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setAttempt((n) => n + 1)}
-      className="h-11 w-11 shrink-0 rounded-sm border border-line bg-ink-900 object-cover"
+      className="h-11 w-11 shrink-0 border border-line-strong bg-ink-900 object-cover outline outline-1 outline-offset-[3px] outline-line transition group-hover:outline-amber/40"
     />
   );
 }
@@ -604,17 +763,14 @@ function duration(sec: number): string {
   return `${Math.round(sec)}s`;
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-sm border border-line bg-ink-800 px-3 py-2.5">
-      <div className="font-mono text-[9px] tracking-[0.14em] text-tx3 uppercase">
-        {label}
-      </div>
-      <div className="tnum mt-1 font-mono text-[15px] font-bold text-tx">{value}</div>
-    </div>
-  );
-}
-
+/**
+ * One side of the leaderboard.
+ *
+ * Six real columns from `sm` up rather than a row of `shrink-0` flex items:
+ * "held 12m", "held 4h" and "—" are three different widths, so every figure
+ * after them landed at a different x on every row and the thing that is
+ * supposed to be a stats table read as a list of sentences.
+ */
 function Board({
   title,
   rows,
@@ -625,104 +781,163 @@ function Board({
   title: string;
   rows: HistoryTrader[];
   loading: boolean;
-  tone: "mint" | "signal";
+  /** Amber for the winners, signal for the losers — the candle colours. */
+  tone: "amber" | "signal";
   onPlay: (wallet: string, name?: string) => void;
 }) {
+  /* Shared by the column header and every row, because they are separate
+     elements: the header sits ABOVE the scroller rather than sticky inside it,
+     since a sticky row would need an opaque background over scrolling content
+     and would force `display: contents` onto the list, which drops its
+     semantics in several screen readers. */
+  const columns =
+    "sm:grid-cols-[2.5rem_minmax(0,1fr)_3.75rem_3.5rem_6rem_1.75rem]";
+
   return (
-    <Panel className="overflow-hidden">
-      <div className="flex items-baseline justify-between border-b border-line px-4 py-3">
-        <Label>{title}</Label>
-        {rows.length > 0 && (
-          <span className="tnum font-mono text-[10px] text-tx3">{rows.length}</span>
-        )}
-      </div>
+    <Panel
+      label={title}
+      tone={tone}
+      meta={rows.length > 0 ? `${rows.length} wallets` : undefined}
+      className="overflow-hidden"
+    >
+      {/* Loading and empty used to be set identically, so a board still being
+          read looked like a board that had come back with nothing. */}
       {loading && rows.length === 0 && (
-        <p className="px-4 py-6 font-mono text-[11px] text-tx3">
-          reading every candidate wallet&rsquo;s full history on this mint…
-        </p>
+        <div className="px-4 py-5">
+          <Readout label="reading_candidate_wallets" />
+        </div>
       )}
       {!loading && rows.length === 0 && (
-        <p className="px-4 py-6 font-mono text-[11px] text-tx3">
-          no wallets with a known cost basis
-        </p>
+        <div className="flex items-center gap-2 px-4 py-6 font-mono text-[10.5px] text-tx3">
+          <span
+            aria-hidden
+            className="hatch border border-dashed border-line-strong px-1.5 py-px text-[9px]"
+          >
+            00
+          </span>
+          no_wallets_with_a_known_cost_basis
+        </div>
       )}
-      <div className="max-h-[420px] overflow-y-auto">
-      {rows.map((r, i) => (
-        /* A row, not a button: the address needs to be selectable and to carry
-           its own copy control, and a button inside a button is invalid markup
-           the browser resolves by dropping one of them. */
+
+      {rows.length > 0 && (
         <div
-          key={r.wallet}
-          /* Two lines on a phone, one on a desktop. Seven things competing for
-             one row left nothing for the address, which is the only part that
-             identifies the wallet. */
-          className="flex w-full flex-col gap-1.5 border-b border-line px-4 py-2.5 last:border-b-0 hover:bg-ink-700 sm:flex-row sm:items-center sm:gap-2"
+          className={cx(
+            "hidden border-b border-line-strong px-4 py-1.5 font-mono text-[9px] tracking-[0.14em] text-tx3 sm:grid sm:items-center sm:gap-x-3",
+            columns,
+          )}
         >
-          <span className="flex min-w-0 items-center gap-2 sm:flex-1">
-            <span className="tnum w-5 shrink-0 font-mono text-[11px] text-tx3">
-              {i + 1}
-            </span>
-            <span className="flex min-w-0 flex-1 flex-col">
-              {r.name && (
-                <span
-                  title={r.category ?? r.name}
-                  className="truncate font-mono text-[11.5px] font-medium text-tx"
-                >
-                  {r.name}
+          <span className="text-right">#</span>
+          <span>wallet</span>
+          <span className="text-right">held</span>
+          <span className="text-right">trades</span>
+          <span className="text-right">pnl_usd</span>
+          <span aria-hidden />
+        </div>
+      )}
+
+      {/* An ordered list, not a stack of anonymous divs: this is a ranking,
+          and the position and the count are the two things it is for. */}
+      <ol className="max-h-[420px] overflow-y-auto">
+        {rows.map((r, i) => (
+          /* A row, not a button: the address needs to be selectable and to
+             carry its own copy control, and a button inside a button is
+             invalid markup the browser resolves by dropping one of them. The
+             lit left edge is what a hovered or keyboard-focused row gets
+             instead, since the row itself cannot take focus. */
+          <li
+            key={r.wallet}
+            /* Two lines on a phone, one grid from `sm` up. Seven things
+               competing for one row left nothing for the address, which is the
+               only part that identifies the wallet. */
+            className={cx(
+              "group flex w-full flex-col gap-1.5 border-b border-line px-4 py-2.5 transition-colors last:border-b-0",
+              "hover:bg-ink-700 hover:shadow-[inset_2px_0_0_var(--color-amber)]",
+              "focus-within:bg-ink-700 focus-within:shadow-[inset_2px_0_0_var(--color-amber)]",
+              "sm:grid sm:items-center sm:gap-x-3 sm:gap-y-0",
+              columns,
+            )}
+          >
+            {/* `sm:contents` promotes the two halves' children to grid cells,
+                so the phone layout keeps its two lines and the desktop layout
+                gets six tracks out of the same markup. */}
+            <span className="flex min-w-0 items-center gap-2 sm:contents">
+              <span className="tnum w-6 shrink-0 font-mono text-[10px] text-tx3 sm:w-auto sm:text-right">
+                {"#" + String(i + 1).padStart(2, "0")}
+              </span>
+              <span className="flex min-w-0 flex-1 items-center gap-2">
+                <span className="flex min-w-0 flex-1 flex-col">
+                  {r.name && (
+                    <span
+                      title={r.category ?? r.name}
+                      className="truncate font-mono text-[11.5px] font-medium text-tx"
+                    >
+                      {r.name}
+                    </span>
+                  )}
+                  {/*
+                    The clipping lives on this BLOCK, not on the address inside
+                    it. `truncate` needs a box with a width to clip against, and
+                    an inline element has neither — so the full address rendered
+                    at its natural width and ran straight through the copy
+                    button and the figures beside it.
+                  */}
+                  <span
+                    title={r.wallet}
+                    className={cx(
+                      "block min-w-0 truncate font-mono",
+                      r.name ? "text-[10px] text-tx3" : "text-[11.5px] text-tx2",
+                    )}
+                  >
+                    {/* Ends only where there is no room for the middle. The
+                        copy button is what people actually use to take it. */}
+                    <span className="sm:hidden">
+                      {r.wallet.slice(0, 6)}…{r.wallet.slice(-6)}
+                    </span>
+                    <span className="hidden select-all sm:inline">
+                      {r.wallet}
+                    </span>
+                  </span>
                 </span>
-              )}
-              {/*
-                The clipping lives on this BLOCK, not on the address inside it.
-                `truncate` needs a box with a width to clip against, and an
-                inline element has neither — so the full address rendered at
-                its natural width and ran straight through the copy button and
-                the figures beside it.
-              */}
-              <span
-                title={r.wallet}
-                className={cx(
-                  "block min-w-0 truncate font-mono",
-                  r.name ? "text-[10px] text-tx3" : "text-[11.5px] text-tx2",
-                )}
-              >
-                {/* Ends only where there is no room for the middle. The copy
-                    button is what people actually use to take the address. */}
-                <span className="sm:hidden">
-                  {r.wallet.slice(0, 6)}…{r.wallet.slice(-6)}
-                </span>
-                <span className="hidden select-all sm:inline">{r.wallet}</span>
+                <Copy value={r.wallet} label="wallet address" />
               </span>
             </span>
-            <Copy value={r.wallet} label="wallet address" />
-          </span>
 
-          <span className="flex items-center gap-3 pl-7 sm:shrink-0 sm:gap-2 sm:pl-0">
-            <span
-              title="First trade to last — or to now, if still holding"
-              className="tnum shrink-0 font-mono text-[10.5px] text-tx3"
-            >
-              {r.heldSec ? `held ${duration(r.heldSec)}` : "—"}
+            <span className="flex items-center gap-3 pl-7 sm:contents">
+              {/* The unit words stay in the phone branch: the column header is
+                  `hidden sm:grid`, so dropping them there would leave a phone
+                  with a run of unlabelled numbers. */}
+              <span
+                title="First trade to last — or to now, if still holding"
+                className="tnum shrink-0 font-mono text-[10.5px] text-tx3 sm:text-right"
+              >
+                <span className="sm:hidden">
+                  {r.heldSec ? `held ${duration(r.heldSec)}` : "—"}
+                </span>
+                <span className="hidden sm:inline">
+                  {r.heldSec ? duration(r.heldSec) : "—"}
+                </span>
+              </span>
+              <span className="tnum shrink-0 font-mono text-[10.5px] text-tx3 sm:text-right">
+                <span className="sm:hidden">{r.trades} trades</span>
+                <span className="hidden sm:inline">{r.trades}</span>
+              </span>
+              <span
+                className={cx(
+                  "tnum ml-auto shrink-0 text-right font-mono text-[12.5px] font-bold sm:ml-0",
+                  tone === "amber" ? "text-amber" : "text-signal",
+                )}
+              >
+                {r.total >= 0 ? "+" : "−"}
+                {usdCompact(Math.abs(r.total))}
+              </span>
+              <PlayButton
+                onClick={() => onPlay(r.wallet, r.name)}
+                label={`Replay ${r.name ?? r.wallet}`}
+              />
             </span>
-            <span className="tnum shrink-0 font-mono text-[10.5px] text-tx3">
-              {r.trades} trades
-            </span>
-            <span
-              className={cx(
-                "tnum ml-auto text-right font-mono text-[12.5px] font-bold sm:ml-0 sm:w-24",
-                tone === "mint" ? "text-mint" : "text-signal",
-              )}
-            >
-              {r.total >= 0 ? "+" : "−"}
-              {usdCompact(Math.abs(r.total))}
-            </span>
-            <PlayButton
-              onClick={() => onPlay(r.wallet, r.name)}
-              label={`Replay ${r.name ?? r.wallet}`}
-            />
-          </span>
-        </div>
-      ))}
-      </div>
+          </li>
+        ))}
+      </ol>
     </Panel>
   );
 }

@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import {
   fetchHistory,
   fetchRelated,
@@ -18,10 +25,18 @@ import {
   rearm as rearmSound,
 } from "@/lib/sound";
 import {
+  prepare as prepareMusic,
+  start as startMusic,
+  stop as stopMusic,
+} from "@/lib/music";
+import {
+  Chip,
   Copy,
   cx,
+  Frame,
   Label,
   Readout,
+  Stat,
   useAutoPlay,
   useEffects,
   useStoredFlag,
@@ -288,6 +303,16 @@ export function WalletReplay({
    */
   const [autoPlay, setAutoPlay] = useAutoPlay();
   const [soundOn, setSoundOn] = useStoredFlag("trickshot:sound");
+  /**
+   * The music bed, off unless asked for.
+   *
+   * The only toggle on the page that defaults OFF, for two reasons: audio that
+   * starts itself the moment a modal opens is hostile, and the beds are a
+   * minute of MP3 each — an order of magnitude larger than every cue in
+   * `sound.ts` put together — so a visitor who never turns it on never pays
+   * for it.
+   */
+  const [musicOn, setMusicOn] = useStoredFlag("trickshot:music", false);
   /**
    * The highest $20K step the fanfare has already sounded for.
    *
@@ -795,6 +820,34 @@ export function WalletReplay({
     }
   }, [at, data, playing, soundOn]);
 
+  /**
+   * The driving bed, for as long as the toggle is on.
+   *
+   * `drive` and never `bed`: the calm one is for the page sitting idle, and
+   * this is a replay. Deliberately NOT switched to the calm bed on pause,
+   * though the module would crossfade it happily — pause is a control people
+   * hit repeatedly to read a bar, and each hit would swap beds, which is
+   * eight hundred milliseconds of churn each way and a second minute-long MP3
+   * pulled down for a modal that only ever wanted the one.
+   *
+   * `start` is re-entrant, so asking again for the bed already up is a no-op.
+   */
+  useEffect(() => {
+    if (!musicOn) {
+      stopMusic();
+      return;
+    }
+    void startMusic("drive");
+  }, [musicOn]);
+
+  /**
+   * And it stops when the replay is closed.
+   *
+   * Its own effect rather than the cleanup above, which would also run every
+   * time the toggle changed and fade the bed out on the way to turning it on.
+   */
+  useEffect(() => () => stopMusic(), []);
+
   useEffect(() => {
     atRef.current = at;
     if (data && at >= data.candles.length - 1) doneRef.current = true;
@@ -855,10 +908,16 @@ export function WalletReplay({
         if (alpha <= 0) return;
         // The same drift the CSS applies as a label leaves.
         const rise = f.phase === "out" ? (1 - alpha) * 30 : (1 - alpha) * -14;
-        const y = (34 + f.slot * 42 + 26 - rise) * k;
+        /* The DOM label's own top edge, then its baseline. `py-1` puts 4px
+           above a 26px `leading-none` line box, so the text sits 4px lower
+           than the box it is in — mirrored here, or the file draws the label
+           4px higher than the screen does. Both numbers come straight off the
+           class string on the flash div; changing either side alone desyncs
+           the two. */
+        const top = (34 + f.slot * 42 - rise) * k;
+        const y = top + 30 * k;
 
         ctx.globalAlpha = alpha;
-        ctx.fillStyle = f.isBuy ? BUY.hex : SELL.hex;
         // Weight 700, not 800: only 400/500/700 are loaded, so an 800 request
         // was already matching 700 — and would silently change size the day
         // an 800 face was added.
@@ -876,7 +935,24 @@ export function WalletReplay({
         const whoWidth = who ? ctx.measureText(who).width : 0;
         const left = width / 2 - (headWidth + tailWidth + whoWidth) / 2;
 
+        /* A flat black plate. A #2fec2f label crossing a #2fec2f wick is
+           unreadable at H.264 bitrates, and a glow or a text-shadow is not
+           something the recorder mirrors — it would make the file disagree
+           with the screen. Painted inside the alpha ramp so it fades with the
+           label, and matching the DOM's `bg-black/70 px-2 py-1` exactly: 8px
+           each side, a 26px line box, 4px above and below. No border on
+           either side — a 1px DOM border has no cheap canvas equivalent, and
+           a decorative mismatch here is worse than a missing decoration. */
+        ctx.fillStyle = "rgba(0,0,0,0.70)";
+        ctx.fillRect(
+          left - 8 * k,
+          top,
+          headWidth + tailWidth + whoWidth + 16 * k,
+          34 * k,
+        );
+
         ctx.textAlign = "left";
+        ctx.fillStyle = f.isBuy ? BUY.hex : SELL.hex;
         ctx.font = mono(700, 26 * k);
         ctx.fillText(head, left, y);
         ctx.fillStyle = "#b4b4b4";
@@ -1155,7 +1231,11 @@ export function WalletReplay({
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-start justify-center overflow-y-auto bg-black/75 p-2 sm:items-center sm:p-4"
+      /* No `.scanlines` or `.grain` on the backdrop: the global film now
+         covers the modal, and a second pass over the same pixels muds the
+         chart. `black/92` rather than `/75` — on an already-black page a
+         quarter-transparent scrim barely separates the modal from it. */
+      className="fixed inset-0 z-[100] flex items-start justify-center overflow-y-auto bg-black/92 p-2 sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
@@ -1164,31 +1244,54 @@ export function WalletReplay({
         role="dialog"
         aria-modal="true"
         aria-label={`Wallet replay — ${label ?? wallet}`}
-        className="my-auto w-full max-w-[1040px] border border-line-strong bg-ink-900 p-4 outline-none sm:p-6"
+        className="brackets relative z-10 my-auto w-full max-w-[1040px] border border-line-strong bg-ink-900 p-4 outline-none sm:p-6"
+        style={{ "--bracket": "var(--color-amber)" } as CSSProperties}
         onClick={(e) => e.stopPropagation()}
       >
+        {/* The status bar carries the terminal voice and the blinking caret,
+            which is the cheapest place to put both without going anywhere
+            near the chart. It is also where the modal finally gets a visible
+            way out that is not a click on the backdrop. */}
+        <div className="relative z-[2] mb-3 flex items-center justify-between border-b border-line pb-2">
+          <span className="font-mono text-[10px] tracking-[0.16em] text-amber lowercase">
+            &gt; wallet_replay
+            <span className="blink ml-0.5 inline-block">_</span>
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close replay"
+            className="cursor-pointer border border-line-control px-2 py-1 font-mono text-[10px] tracking-[0.16em] text-tx2 lowercase transition-colors hover:border-signal hover:bg-signal/10 hover:text-signal"
+          >
+            [ esc ]
+          </button>
+        </div>
+
         <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
           <div className="min-w-0">
-            <Label>Wallet replay</Label>
             {label && (
-              <div className="mt-1.5 font-mono text-[18px] font-bold text-tx">
+              <div className="font-mono text-[20px] font-bold tracking-[-0.01em] text-tx">
                 {label}
               </div>
             )}
-            {/* The address stays on screen whether or not it has a name — a
-                recording of a replay should say which wallet it is. */}
             {alongside.length > 0 && (
-              <div className="mt-1 font-mono text-[10.5px] tracking-[0.1em] text-amber uppercase">
+              <div className="mt-1 border border-amber/30 bg-amber/5 px-2 py-1 font-mono text-[10.5px] tracking-[0.1em] text-amber lowercase">
                 replaying as one position with {alongside.length} linked wallet
                 {alongside.length === 1 ? "" : "s"}
               </div>
             )}
+            {/* The address stays on screen whether or not it has a name — a
+                recording of a replay should say which wallet it is. */}
             <div className="mt-1 flex items-center gap-2">
               <span
                 title={wallet}
                 className={cx(
                   "truncate font-mono select-all",
-                  label ? "text-[11px] text-tx3" : "text-[13px] font-bold text-tx sm:text-[15px]",
+                  // Named: the address is secondary, so it reads as a data
+                  // field. Unnamed: it IS the title, and takes the size.
+                  label
+                    ? "border border-line bg-ink-800 px-1 py-px text-[11px] text-tx3"
+                    : "text-[13px] font-bold text-tx sm:text-[15px]",
                 )}
               >
                 {wallet}
@@ -1200,34 +1303,49 @@ export function WalletReplay({
             <div
               className={cx(
                 "tnum font-mono text-[32px] leading-none font-bold sm:text-[44px]",
-                up ? "text-mint" : "text-signal",
+                // Amber, not mint: the chart under this number already paints
+                // its up-candles #2fec2f and the recorder bakes buy labels in
+                // the same green, so an acid-yellow positive was the modal
+                // disagreeing with its own chart and with the file it makes.
+                up ? "text-amber" : "text-signal",
               )}
             >
               {now ? `${up ? "+" : "−"}${usdCompact(Math.abs(now.total))}` : "—"}
             </div>
-            <div className="mt-1.5 font-mono text-[10px] tracking-[0.12em] text-tx3 uppercase">
-              total pnl
+            <div className="mt-1.5 font-mono text-[10px] tracking-[0.12em] text-tx2 lowercase">
+              total_pnl
             </div>
           </div>
         </div>
 
-        <div className="relative w-full">
+        {/* The explicit `bg-ink-900` is load-bearing, not decoration:
+            lightweight-charts is configured with a transparent background
+            above, so the chart has no ground of its own.
+
+            HARD RULE — never put `.grain`, `.scanlines`, `.halftone` or
+            `.glitch` on this element or on any ancestor that is not painted
+            below it. `.grain::after` is `inset: -50%` INSIDE its own element,
+            so a texture anywhere up this tree lands on the candles, shows
+            through the transparent plot area, and goes into every screen
+            recording — while the exported MP4 is composited on clean black
+            and would not match it. */}
+        <Frame caption="price_action" className="w-full bg-ink-900">
           <div ref={holder} className="w-full" style={{ height: 340 }} />
 
           {!data && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-ink-900 px-6">
+            <div className="absolute inset-0 z-[3] flex flex-col items-center justify-center gap-3 bg-ink-900 px-6">
               {/* The readout the app already owns, rather than a spinner: the
                   spinner drew a round corner nothing else in the design has,
                   on a track too faint to see, and Tailwind's `animate-spin` is
-                  not reduced-motion aware so it never stopped. */}
-              <div className="w-full max-w-[280px]">
-                <Readout label="reading_wallet" />
+                  not reduced-motion aware so it never stopped. The width cap
+                  is required — Readout is full-width and would otherwise span
+                  the whole chart. */}
+              <div className="w-full max-w-[320px]">
+                <Readout label="reading_wallet_trades" />
               </div>
-              <div className="font-mono text-[11px] tracking-[0.12em] text-tx3 uppercase">
-                reading this wallet&rsquo;s trades
-              </div>
-              <div className="font-mono text-[11px] text-tx3">
-                and the token&rsquo;s price over the window it traded in
+              <div className="font-mono text-[10.5px] tracking-[0.1em] text-tx3">
+                please_wait... / rebuilding the token over the window it traded
+                in
               </div>
             </div>
           )}
@@ -1276,7 +1394,9 @@ export function WalletReplay({
                   // 900 was being synthesised. And the buy colour is `amber`,
                   // matching what the canvas bakes into the file — `mint` is
                   // acid yellow and made the live view disagree with the MP4.
-                  "replay-flash absolute font-mono text-[26px] leading-none font-bold tracking-[-0.01em] whitespace-nowrap",
+                  // The plate's geometry is mirrored by hand in `drawFlashes`;
+                  // changing the padding here desyncs the file from the screen.
+                  "replay-flash absolute bg-black/70 px-2 py-1 font-mono text-[26px] leading-none font-bold tracking-[-0.01em] whitespace-nowrap",
                   f.isBuy ? "text-amber" : "text-signal",
                 )}
               >
@@ -1293,34 +1413,69 @@ export function WalletReplay({
               </div>
             ))}
           </div>
-        </div>
+        </Frame>
 
         {data && total < 2 && (
-          <p className="py-10 text-center font-mono text-[11px] tracking-[0.12em] text-tx3 uppercase">
-            not enough history yet
+          <p className="mt-4 border border-dashed border-line-strong bg-ink-800 py-10 text-center font-mono text-[11px] tracking-[0.12em] text-tx3 lowercase">
+            no_history_yet
           </p>
         )}
 
         {now && (
-          <div className="mt-4 grid grid-cols-3 gap-3 sm:grid-cols-6 sm:gap-4">
+          /* `gap-px` over a `bg-line` parent draws true 1px shared rules
+             between the cells without `divide-*`, which breaks on a grid that
+             wraps. */
+          <div className="mt-4 grid grid-cols-3 gap-px border-y border-line-strong bg-line sm:grid-cols-6">
             {/* Bought and sold first: they are what the viewer is watching the
                 wallet DO, and the PnL figures below are the consequence. Both
-                are as of the current bar, not lifetime. */}
-            <Figure label="Bought" value={now.boughtUsd} tone="mint" />
-            <Figure label="Sold" value={now.soldUsd} tone="signal" />
-            <Figure label="Realized" value={now.realized} signed />
-            <Figure label="Unrealized" value={now.unrealized} signed />
-            <Figure label="Holding" value={now.qty * now.price} />
-            <Figure
-              label="Trades"
-              value={
+                are as of the current bar, not lifetime. The formatting lives
+                here rather than in the cell because the shared `Stat` takes a
+                node — it does not know what a dollar is. */}
+            <Stat
+              bare
+              className="bg-ink-900 px-2.5 py-2.5"
+              label="bought"
+              value={usdCompact(now.boughtUsd)}
+              tone="amber"
+            />
+            <Stat
+              bare
+              className="bg-ink-900 px-2.5 py-2.5"
+              label="sold"
+              value={usdCompact(now.soldUsd)}
+              tone="signal"
+            />
+            <Stat
+              bare
+              className="bg-ink-900 px-2.5 py-2.5"
+              label="realized"
+              value={`${now.realized >= 0 ? "+" : "−"}${usdCompact(Math.abs(now.realized))}`}
+              tone={now.realized >= 0 ? "amber" : "signal"}
+            />
+            <Stat
+              bare
+              className="bg-ink-900 px-2.5 py-2.5"
+              label="unrealized"
+              value={`${now.unrealized >= 0 ? "+" : "−"}${usdCompact(Math.abs(now.unrealized))}`}
+              tone={now.unrealized >= 0 ? "amber" : "signal"}
+            />
+            <Stat
+              bare
+              className="bg-ink-900 px-2.5 py-2.5"
+              label="holding"
+              value={usdCompact(now.qty * now.price)}
+            />
+            <Stat
+              bare
+              className="bg-ink-900 px-2.5 py-2.5"
+              label="trades"
+              value={String(
                 data
                   ? data.trades.filter(
                       (t) => t.ts <= (data.candles[at]?.t ?? 0) + data.interval,
                     ).length
-                  : 0
-              }
-              plain
+                  : 0,
+              )}
             />
           </div>
         )}
@@ -1333,23 +1488,32 @@ export function WalletReplay({
                 onClick={() => {
                   abortClip.current = true;
                 }}
-                className="cursor-pointer border border-line-strong px-2 py-1 font-mono text-[10px] tracking-[0.12em] text-tx3 uppercase hover:text-tx2"
+                /* The destructive control in this modal, and it used to be the
+                   quietest thing on screen while sitting next to a bright
+                   amber progress bar. */
+                className="cursor-pointer border border-signal/50 px-2 py-1 font-mono text-[10px] tracking-[0.12em] text-signal uppercase transition-colors hover:bg-signal/10"
               >
-                cancel
+                abort
               </button>
             </Readout>
           </div>
         )}
 
         {container?.ext === "webm" && clipping === null && (
-          <p className="mt-3 font-mono text-[10.5px] text-tx3">
+          /* A spray left-rule is the annotation form used throughout, and it
+             keeps spray in its type-only lane. */
+          <p className="mt-3 border-l-2 border-spray/60 bg-ink-800 px-2.5 py-1.5 font-mono text-[10.5px] text-tx2">
             This browser records WebM, which X does not accept. Chrome and
             Safari save MP4 directly.
           </p>
         )}
 
+        {/* Boxed, and the scrubber lives on its own line below.
+            Fifteen loose controls at gap-3 inside 1040px already wrapped to
+            two or three lines on a laptop, and when they did the `flex-1`
+            range collapsed to its 140px minimum and became unusable. */}
         <div
-          className="mt-5 flex flex-wrap items-center gap-3"
+          className="mt-5 flex flex-wrap items-center gap-2 border border-line-strong bg-ink-800 p-2"
           /**
            * One delegated handler rather than a call inside each button.
            *
@@ -1363,19 +1527,31 @@ export function WalletReplay({
             if ((e.target as HTMLElement).closest("button")) playCue("click");
           }}
         >
+          {/* Play/pause and export stay bespoke buttons rather than going
+              through `Chip`: they are the loudest two controls on the row and
+              Chip's lit state is not loud enough, while overriding it through
+              `className` is unreliable — Tailwind resolves `border-amber`
+              against `border-amber/60` by stylesheet order, not by the order
+              they appear in the class attribute. */}
           <button
             type="button"
             onClick={() => {
               if (soundOn) void prepareSound();
               setPlaying((p) => !p);
             }}
-            className="cursor-pointer border border-line-strong px-3 py-1.5 font-mono text-[10px] tracking-[0.12em] text-tx2 uppercase hover:text-tx"
+            className="cursor-pointer border border-amber/60 bg-amber/15 px-3 py-1.5 font-mono text-[10px] tracking-[0.12em] text-amber lowercase transition-colors hover:bg-amber/25"
           >
-            {playing ? "pause" : "play"}
+            {playing ? (
+              "pause"
+            ) : (
+              <>
+                play
+                <span className="blink ml-0.5 inline-block">_</span>
+              </>
+            )}
           </button>
           {!related && hasGraph !== false && (
-            <button
-              type="button"
+            <Chip
               onClick={() => {
                 setFindingRelated(true);
                 void fetchRelated(mint, wallet)
@@ -1387,35 +1563,50 @@ export function WalletReplay({
                   .finally(() => setFindingRelated(false));
               }}
               disabled={findingRelated}
-              className="cursor-pointer border border-line-strong px-2.5 py-1.5 font-mono text-[10px] tracking-[0.1em] text-tx2 uppercase hover:text-tx disabled:cursor-default disabled:border-line disabled:bg-transparent disabled:text-tx3"
             >
               {findingRelated
                 ? "looking…"
                 : canCompute
-                  ? "find linked wallets"
-                  : "show linked wallets"}
-            </button>
+                  ? "find_linked_wallets"
+                  : "show_linked_wallets"}
+            </Chip>
           )}
-          {SPEEDS.map((s) => (
-            <button
-              key={s}
-              type="button"
-              onClick={() => setSpeed(s)}
-              className={cx(
-                "cursor-pointer border px-2 py-1.5 font-mono text-[10px] uppercase",
-                speed === s
-                  ? "border-amber/40 bg-amber/10 text-amber"
-                  : "border-line-strong text-tx3 hover:text-tx2",
-              )}
-            >
-              {s}x
-            </button>
-          ))}
-          <div className="flex gap-1">
+
+          <span aria-hidden className="h-4 w-px shrink-0 bg-line-strong" />
+          <span
+            aria-hidden
+            className="px-1 font-mono text-[9px] tracking-[0.12em] text-tx3 lowercase"
+          >
+            spd
+          </span>
+          <div role="group" aria-label="Playback speed" className="flex gap-px">
+            {SPEEDS.map((s) => (
+              <Chip
+                key={s}
+                active={speed === s}
+                pressed={speed === s}
+                onClick={() => setSpeed(s)}
+              >
+                {s}x
+              </Chip>
+            ))}
+          </div>
+
+          <span aria-hidden className="h-4 w-px shrink-0 bg-line-strong" />
+          <span
+            aria-hidden
+            className="px-1 font-mono text-[9px] tracking-[0.12em] text-tx3 lowercase"
+          >
+            bar
+          </span>
+          <div role="group" aria-label="Bar width" className="flex gap-px">
             {ZOOMS.map((z) => (
-              <button
+              <Chip
                 key={z}
-                type="button"
+                active={zoom === z}
+                pressed={zoom === z}
+                disabled={!raw}
+                title={`${barLabel((raw?.interval ?? 15) * z)} bars`}
                 onClick={() => {
                   if (!raw) return;
                   /**
@@ -1429,23 +1620,40 @@ export function WalletReplay({
                     ? next.candles.findIndex((c) => c.t + next.interval > now)
                     : 0;
                   setZoom(z);
-                  setAt(i < 0 ? Math.max((next?.candles.length ?? 1) - 1, 0) : i);
+                  setAt(
+                    i < 0 ? Math.max((next?.candles.length ?? 1) - 1, 0) : i,
+                  );
                 }}
-                disabled={!raw}
-                title={`${barLabel((raw?.interval ?? 15) * z)} bars`}
-                className={cx(
-                  "cursor-pointer border px-2 py-1.5 font-mono text-[10px] tracking-[0.1em] uppercase disabled:cursor-default disabled:border-line disabled:bg-transparent disabled:text-tx3",
-                  zoom === z
-                    ? "border-amber/40 bg-amber/10 text-amber"
-                    : "border-line-strong text-tx3 hover:text-tx2",
-                )}
               >
                 {barLabel((raw?.interval ?? 15) * z)}
-              </button>
+              </Chip>
             ))}
           </div>
-          <button
-            type="button"
+
+          <span aria-hidden className="h-4 w-px shrink-0 bg-line-strong" />
+          <span
+            aria-hidden
+            className="px-1 font-mono text-[9px] tracking-[0.12em] text-tx3 lowercase"
+          >
+            view
+          </span>
+          <div role="group" aria-label="Chart type" className="flex gap-px">
+            {(["candles", "line"] as Mode[]).map((m) => (
+              <Chip
+                key={m}
+                active={mode === m}
+                pressed={mode === m}
+                onClick={() => setMode(m)}
+              >
+                {m}
+              </Chip>
+            ))}
+          </div>
+
+          <span aria-hidden className="h-4 w-px shrink-0 bg-line-strong" />
+          <Chip
+            active={soundOn}
+            pressed={soundOn}
             onClick={() => {
               const next = !soundOn;
               setSoundOn(next);
@@ -1453,44 +1661,46 @@ export function WalletReplay({
               if (next) void prepareSound();
             }}
             title="A till on a sell, a thump on a buy, a fanfare every $20K made and a drop every $20K given back"
-            className={cx(
-              "cursor-pointer border px-2 py-1.5 font-mono text-[10px] tracking-[0.1em] uppercase",
-              soundOn
-                ? "border-amber/40 bg-amber/10 text-amber"
-                : "border-line-strong text-tx3 hover:text-tx2",
-            )}
           >
             sound
-          </button>
-          <button
-            type="button"
+          </Chip>
+          <Chip
+            active={musicOn}
+            pressed={musicOn}
+            onClick={() => {
+              const next = !musicOn;
+              setMusicOn(next);
+              /* Warmed from the click rather than left to the effect that
+                 starts it: a context built without a gesture starts suspended,
+                 and a minute of MP3 wants the head start. The effect above is
+                 what actually brings the bed up. */
+              if (next) void prepareMusic("drive");
+            }}
+            title="A music bed under the replay"
+          >
+            music
+          </Chip>
+          <Chip
+            active={autoPlay}
+            pressed={autoPlay}
             onClick={() => setAutoPlay(!autoPlay)}
             title="Start over at the end instead of holding on the last bar"
-            className={cx(
-              "cursor-pointer border px-2 py-1.5 font-mono text-[10px] tracking-[0.1em] uppercase",
-              autoPlay
-                ? "border-amber/40 bg-amber/10 text-amber"
-                : "border-line-strong text-tx3 hover:text-tx2",
-            )}
           >
             loop
-          </button>
-          <button
-            type="button"
+          </Chip>
+          <Chip
+            active={effectsOn}
+            pressed={effectsOn}
             onClick={() => {
               setEffectsOn(!effectsOn);
               if (effectsOn) setFlashes([]);
             }}
             title="Flash and float each fill as it lands"
-            className={cx(
-              "cursor-pointer border px-2 py-1.5 font-mono text-[10px] tracking-[0.1em] uppercase",
-              effectsOn
-                ? "border-amber/40 bg-amber/10 text-amber"
-                : "border-line-strong text-tx3 hover:text-tx2",
-            )}
           >
             fx
-          </button>
+          </Chip>
+
+          <span aria-hidden className="h-4 w-px shrink-0 bg-line-strong" />
           <button
             type="button"
             onClick={() => void exportClip()}
@@ -1500,29 +1710,28 @@ export function WalletReplay({
                 ? `Play it through and save the chart as ${container.ext.toUpperCase()}`
                 : "This browser cannot record video"
             }
-            className="cursor-pointer border border-mint/40 bg-mint/10 px-2.5 py-1.5 font-mono text-[10px] tracking-[0.1em] text-mint uppercase disabled:cursor-default disabled:border-line disabled:bg-transparent disabled:text-tx3"
+            /* Mint, because this is the one control on the page that produces
+               a file — and at full strength, because at /40 and /10 it was no
+               louder than a 1x speed chip. */
+            className="cursor-pointer border border-mint/60 bg-mint/15 px-2.5 py-1.5 font-mono text-[10px] tracking-[0.1em] text-mint lowercase transition-colors hover:bg-mint/25 disabled:cursor-default disabled:border-line disabled:bg-transparent disabled:text-tx3"
           >
-            {clipping !== null ? "recording…" : "export clip"}
+            {clipping !== null ? (
+              <>
+                recording
+                <span className="blink">_</span>
+              </>
+            ) : (
+              "export_clip"
+            )}
           </button>
-          <div className="flex gap-1">
-            {(["candles", "line"] as Mode[]).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setMode(m)}
-                className={cx(
-                  "cursor-pointer border px-2 py-1.5 font-mono text-[10px] tracking-[0.1em] uppercase",
-                  mode === m
-                    ? "border-amber/40 bg-amber/10 text-amber"
-                    : "border-line-strong text-tx3 hover:text-tx2",
-                )}
-              >
-                {m}
-              </button>
-            ))}
-          </div>
+        </div>
+
+        <div className="mt-2 flex items-center gap-3">
+          {/* Drawn square by the base layer in globals.css; `accent-amber`
+              stays for the Firefox fill. */}
           <input
             type="range"
+            aria-label="Scrub to bar"
             min={0}
             max={Math.max(total - 1, 0)}
             value={at}
@@ -1530,15 +1739,15 @@ export function WalletReplay({
               setPlaying(false);
               setAt(Number(e.target.value));
             }}
-            className="min-w-[140px] flex-1 accent-amber"
+            className="min-w-[140px] flex-1 cursor-pointer accent-amber"
           />
-          <span className="tnum font-mono text-[11px] text-tx3">
-            {total ? at + 1 : 0}/{total} · {barLabel(data?.interval ?? 15)}
+          <span className="tnum shrink-0 border border-line-strong bg-ink-900 px-2 py-1 font-mono text-[10px] tracking-[0.1em] text-amber">
+            [ {total ? at + 1 : 0}/{total} · {barLabel(data?.interval ?? 15)} ]
           </span>
         </div>
 
         {now && (related || findingRelated || hasGraph === false) && (
-          <div className="mt-4 border-t border-line pt-4">
+          <div className="mt-4 border-t border-line-strong pt-4">
             {findingRelated && (
               <p className="mt-2 font-mono text-[11px] text-tx3">
                 {canCompute
@@ -1557,7 +1766,9 @@ export function WalletReplay({
               </p>
             )}
             {related?.error && !related.linked && hasGraph !== false && (
-              <p className="mt-2 font-mono text-[11px] text-signal">
+              /* font-medium: signal is the lowest-contrast text token here and
+                 drops further through the film overlay. */
+              <p className="mt-2 font-mono text-[11px] font-medium text-signal">
                 {related.error}
               </p>
             )}
@@ -1565,7 +1776,9 @@ export function WalletReplay({
             {related && !related.error && (
               <>
                 <div className="flex flex-wrap items-baseline gap-2">
-                  <Label>Linked wallets</Label>
+                  <Label tone="spray">Linked wallets</Label>
+                  {/* A hoverable annotation rather than a control, which is
+                      what keeps it inside spray's type-only lane. */}
                   <span
                     title={
                       "Wallets this one moved tokens or SOL with, judged material " +
@@ -1575,12 +1788,12 @@ export function WalletReplay({
                       "inferred from funding and timing; it is not proof of common " +
                       "ownership."
                     }
-                    className="cursor-help border border-line-strong px-1.5 py-0.5 font-mono text-[9px] tracking-[0.1em] text-tx3 uppercase"
+                    className="cursor-help border border-spray/40 px-1.5 py-0.5 font-mono text-[9px] tracking-[0.1em] text-spray/80 lowercase"
                   >
-                    what is this
+                    [ ? ]
                   </span>
                   <span className="font-mono text-[10.5px] text-tx3">
-                    tick to fold into the replay
+                    tick_to_fold_into_replay
                   </span>
                 </div>
 
@@ -1597,7 +1810,16 @@ export function WalletReplay({
                   return (
                     <label
                       key={r.wallet}
-                      className="mt-2 flex cursor-pointer flex-wrap items-start gap-x-3 gap-y-1 border border-line px-3 py-2 hover:bg-ink-800"
+                      /* A ticked row used to be identical to an unticked one
+                         apart from the native glyph, which is the one piece of
+                         state on this list that has to be readable at a
+                         glance. */
+                      className={cx(
+                        "mt-2 flex cursor-pointer flex-wrap items-start gap-x-3 gap-y-1 border px-3 py-2 transition-colors",
+                        on
+                          ? "border-amber/40 bg-amber/5"
+                          : "border-line hover:border-line-control hover:bg-ink-800",
+                      )}
                     >
                       <input
                         type="checkbox"
@@ -1610,7 +1832,12 @@ export function WalletReplay({
                             return next;
                           })
                         }
-                        className="mt-0.5 accent-amber"
+                        /* Drawn rather than recoloured: `accent-amber` only
+                           tints the UA's rounded box, and nothing else in this
+                           design has a corner radius. The global
+                           `:focus-visible` ring supplies the indicator that
+                           `appearance-none` removes. */
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer appearance-none border border-line-control bg-ink-900 transition-colors checked:border-amber checked:bg-amber"
                       />
                       <span className="min-w-0 flex-1 basis-[60%]">
                         <span className="flex flex-wrap items-baseline gap-2">
@@ -1619,7 +1846,7 @@ export function WalletReplay({
                               {r.name}
                             </span>
                           )}
-                          <span className="truncate font-mono text-[10.5px] text-tx3 select-all">
+                          <span className="truncate border border-line bg-ink-900 px-1 py-px font-mono text-[10.5px] text-tx3 select-all">
                             {r.wallet}
                           </span>
                           <span className="tnum font-mono text-[10.5px] text-tx3">
@@ -1633,7 +1860,7 @@ export function WalletReplay({
                       <span
                         className={cx(
                           "tnum shrink-0 font-mono text-[13px] font-bold",
-                          r.total >= 0 ? "text-mint" : "text-signal",
+                          r.total >= 0 ? "text-amber" : "text-signal",
                         )}
                       >
                         {r.total >= 0 ? "+" : "−"}
@@ -1650,48 +1877,10 @@ export function WalletReplay({
                       : "reloading the replay with these wallets…"}
                   </p>
                 )}
-
               </>
             )}
           </div>
         )}
-      </div>
-    </div>
-  );
-}
-
-function Figure({
-  label,
-  value,
-  signed,
-  plain,
-  tone: forced,
-}: {
-  label: string;
-  value: number;
-  signed?: boolean;
-  plain?: boolean;
-  /** Fixed colour for figures whose sign carries no meaning. */
-  tone?: "mint" | "signal";
-}) {
-  const tone = forced
-    ? forced === "mint"
-      ? "text-mint"
-      : "text-signal"
-    : signed
-      ? value >= 0
-        ? "text-mint"
-        : "text-signal"
-      : "text-tx";
-  return (
-    <div>
-      <div className="font-mono text-[9.5px] tracking-[0.14em] text-tx3 uppercase">
-        {label}
-      </div>
-      <div className={cx("tnum mt-1 font-mono text-[15px] font-bold sm:text-[17px]", tone)}>
-        {plain
-          ? value
-          : `${signed && value >= 0 ? "+" : signed ? "−" : ""}${usdCompact(Math.abs(value))}`}
       </div>
     </div>
   );

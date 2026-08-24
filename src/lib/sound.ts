@@ -11,6 +11,8 @@
  * to start audio at all, should cost the sound and nothing else.
  */
 
+import { attach as attachMusic } from "./music";
+
 export type Cue =
   | "kaching"
   | "bandos"
@@ -92,6 +94,15 @@ function context(): AudioContext | null {
     // A second sink, so a recording can carry the same sound the page plays.
     capture = ctx.createMediaStreamDestination();
     master.connect(capture);
+    /**
+     * Hand the music bed this same graph.
+     *
+     * It deliberately owns no context of its own: a second one could not reach
+     * `capture`, so a recording would carry the cues and not the music it was
+     * played over. Imported statically here and dynamically there, so the two
+     * modules never form a cycle a bundler has to pick an order for.
+     */
+    attachMusic(ctx, master);
     return ctx;
   } catch {
     return null;
