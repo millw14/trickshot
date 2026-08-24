@@ -1,32 +1,54 @@
 @import "tailwindcss";
 
-/* The palette the replay was designed against, carried over intact so a
-   screen recording made here looks like one made anywhere else. Only the
-   tokens these components actually use are kept. */
+/* Black, grain, and three signal colours.
+
+   The token NAMES are the ones the components already use — `amber` for an
+   active control, `mint` for a go action, `signal` for danger — and only their
+   values changed. A rename would have touched every file for no visual
+   difference, and these three still mean what they meant; they are just no
+   longer amber, mint and red.
+
+   Every texture here is generated: an SVG filter or a gradient, inlined. The
+   look it is after is built out of bitmap noise and halftone PNGs served from
+   someone else's CDN, and neither the files nor the requests are ours to
+   take. Turbulence and repeating gradients get there and cost no bytes. */
 @theme {
-  /* base */
-  --color-ink-900: #0a0b0d;
-  --color-ink-800: #101318;
-  --color-ink-700: #161a20;
-  --color-line: #242a33; /* decorative hairline */
-  --color-line-strong: #2e3540; /* control boundaries */
+  /* base — true black, because the grain has to sit on something that is not
+     already a shade of blue */
+  --color-ink-900: #000000;
+  --color-ink-800: #070707;
+  --color-ink-700: #0f0f0f;
+  --color-line: #232323; /* decorative hairline */
+  --color-line-strong: #3a3a3a; /* control boundaries */
 
-  /* text — tx3 is #7A8494, NOT #667080 (fails at 3.93:1) */
-  --color-tx: #e8ecf2;
-  --color-tx2: #98a2b0;
-  --color-tx3: #7a8494;
+  /* text — tx3 stays above 4.5:1 on black, which #6a6a6a would not */
+  --color-tx: #ffffff;
+  --color-tx2: #b4b4b4;
+  --color-tx3: #8c8c8c;
 
-  /* accent + status */
-  --color-amber: #ffb224;
-  --color-mint: #35d399;
-  --color-signal: #ff5a5a;
+  /* accent + status.
+     `amber` is now terminal green: it marks what is ON, and it is the colour
+     the whole look is keyed to. `mint` is acid yellow, kept for the one action
+     that produces a file. `signal` is the pink-red that reads as a loss. */
+  --color-amber: #2fec2f;
+  --color-mint: #d8fa06;
+  --color-signal: #f61b5c;
+  /* The graffiti colour. Used on type, never on a control — nothing that can
+     be clicked should be the same colour as a spray-paint overlay. */
+  --color-spray: #e545f4;
 
-  --radius-sm: 4px;
-  --radius-md: 8px;
+  /* Squared off throughout: the look has no rounded corners in it, and every
+     step of the scale is overridden so a stray `rounded-xs` cannot reintroduce
+     one. */
+  --radius-xs: 0px;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-xl: 0px;
 
-  --font-sans: ui-sans-serif, system-ui, sans-serif;
-  --font-mono: ui-monospace, "JetBrains Mono", "SF Mono", monospace;
-  --font-display: ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-mono-ui), ui-monospace, monospace;
+  --font-mono: var(--font-mono-ui), ui-monospace, "SF Mono", monospace;
+  --font-display: var(--font-graffiti), ui-sans-serif, system-ui, sans-serif;
 }
 
 :root {
@@ -42,6 +64,158 @@ body {
   color: var(--color-tx);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+}
+
+/* ---------------------------------------------------------------- textures */
+
+/* Film grain.
+
+   feTurbulence rather than an animated GIF: one inlined filter covers every
+   size and density instead of a fixed bitmap that tiles visibly on a wide
+   screen, and it survives a strict CSP because it is not a request.
+
+   The animation steps the tile around rather than interpolating it. Grain that
+   eases between positions reads as a texture sliding across the page; grain
+   that jumps reads as film. */
+@keyframes grain-shift {
+  0% {
+    transform: translate(0, 0);
+  }
+  10% {
+    transform: translate(-4%, -4%);
+  }
+  20% {
+    transform: translate(-8%, 2%);
+  }
+  30% {
+    transform: translate(4%, -6%);
+  }
+  40% {
+    transform: translate(-2%, 8%);
+  }
+  50% {
+    transform: translate(-8%, 4%);
+  }
+  60% {
+    transform: translate(6%, 0);
+  }
+  70% {
+    transform: translate(0, 6%);
+  }
+  80% {
+    transform: translate(-6%, -2%);
+  }
+  90% {
+    transform: translate(4%, 4%);
+  }
+  100% {
+    transform: translate(0, 0);
+  }
+}
+
+.grain::after {
+  content: "";
+  position: absolute;
+  /* Oversized so the shifting never exposes an edge. */
+  inset: -50%;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0.22;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+  animation: grain-shift 700ms steps(1) infinite;
+}
+
+/* Scanlines — the one texture copied as-is, because a 2px-on 4px-off
+   repeating gradient is the whole of it and there is no other way to write it. */
+.scanlines::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0.5;
+  background-image: repeating-linear-gradient(
+    rgba(255, 255, 255, 0.045),
+    rgba(255, 255, 255, 0.045) 2px,
+    transparent 2px,
+    transparent 6px
+  );
+}
+
+/* Halftone. A dot grid that thins out across the element, which is what the
+   reference uses behind its type — the dots are the gradient, not an image. */
+.halftone {
+  background-image: radial-gradient(
+    circle at center,
+    rgba(255, 255, 255, 0.5) 1.1px,
+    transparent 1.2px
+  );
+  background-size: 7px 7px;
+  -webkit-mask-image: radial-gradient(ellipse at center, #000 10%, transparent 72%);
+  mask-image: radial-gradient(ellipse at center, #000 10%, transparent 72%);
+}
+
+/* ------------------------------------------------------------------ motion */
+
+/* A caret that blinks on a hard edge, not a fade — a terminal cursor does not
+   ease. */
+@keyframes blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.blink {
+  animation: blink 1.06s steps(1) infinite;
+}
+
+/* Chromatic split. Two offset copies of the text in the two signal colours,
+   nudged on a stutter. Cheap, and it only touches the shell — never a number
+   anyone has to read. */
+@keyframes glitch-shift {
+  0%,
+  92%,
+  100% {
+    transform: translate(0);
+    opacity: 0.85;
+  }
+  93% {
+    transform: translate(-2px, 1px);
+    opacity: 1;
+  }
+  95% {
+    transform: translate(2px, -1px);
+  }
+  97% {
+    transform: translate(-1px, -1px);
+  }
+}
+
+.glitch {
+  position: relative;
+}
+
+.glitch::before,
+.glitch::after {
+  content: attr(data-text);
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.glitch::before {
+  color: var(--color-spray);
+  animation: glitch-shift 3.7s steps(1) infinite;
+}
+
+.glitch::after {
+  color: var(--color-amber);
+  animation: glitch-shift 2.9s steps(1) infinite reverse;
 }
 
 /* Replay effects.
@@ -75,9 +249,18 @@ body {
     transform 620ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+/* Everything decorative stops. The grain in particular is a full-screen
+   flicker, which is the exact thing this query exists for. */
 @media (prefers-reduced-motion: reduce) {
   .replay-flash {
     transition: opacity 240ms ease-out;
     transform: translate(-50%, 0) !important;
+  }
+
+  .grain::after,
+  .blink,
+  .glitch::before,
+  .glitch::after {
+    animation: none;
   }
 }

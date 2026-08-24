@@ -44,12 +44,22 @@ export function HistoryReplay({
   const [ranking, setRanking] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [query, setQuery] = useState("");
-  const [playing, setPlaying] = useState<{ wallet: string; label?: string } | null>(
-    null,
-  );
+  const [playing, setPlaying] = useState<{
+    wallet: string;
+    label?: string;
+    /** Record and save as soon as the chart is ready, with nothing pressed. */
+    auto?: boolean;
+  } | null>(null);
   const [built, setBuilt] = useState<BuiltToken[]>(initialTokens);
 
-  const load = useCallback(async function load(override?: string) {
+  /**
+   * `auto` rides on the open replay rather than on its own piece of state.
+   *
+   * Anything else that opens a replay — a row on the trader board, a linked
+   * wallet — calls `setPlaying` without it and therefore cannot start a
+   * recording by accident. A separate flag would have stayed on across those.
+   */
+  const load = useCallback(async function load(override?: string, auto = false) {
     const target = (override ?? mint).trim();
     if (!target) return;
     if (override) setMint(override);
@@ -62,7 +72,7 @@ export function HistoryReplay({
       setHistory(h);
       if (h && !h.error) {
         if (wallet.trim()) {
-          setPlaying({ wallet: wallet.trim(), label: h.walletName });
+          setPlaying({ wallet: wallet.trim(), label: h.walletName, auto });
         }
         // Deliberately not awaited: the board arrives into the page it belongs
         // to rather than holding up the chart that is already drawn.
@@ -109,15 +119,47 @@ export function HistoryReplay({
         the open token. A link to `/` cannot: it is the same route, so the state
         holding the token survives the navigation.
       */}
-      <header className="mb-7">
+      <header className="relative mb-7 pt-10 pb-2">
+        {/*
+          The backdrop. Concentric rings behind the wordmark, masked to fade
+          before they reach the edge so nothing has to line up with the layout
+          at any width — it is a texture, not a graphic, and the type sits on
+          top of it rather than inside it.
+        */}
+        <div
+          aria-hidden
+          className="halftone pointer-events-none absolute -top-6 left-1/2 -z-10 h-[320px] w-[820px] max-w-[130vw] -translate-x-1/2 opacity-[0.18]"
+          style={{
+            backgroundImage:
+              "repeating-radial-gradient(circle at 50% 45%, rgba(255,255,255,0.55) 0 1px, transparent 1px 13px)",
+            backgroundSize: "auto",
+          }}
+        />
         <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={back}
             title="Back to all tokens"
-            className="cursor-pointer font-display text-[34px] leading-none font-semibold tracking-[-0.025em] text-tx transition-colors hover:text-tx2"
+            className="group relative cursor-pointer pr-12 leading-none sm:pr-16"
           >
-            <h1>Trickshot</h1>
+            {/*
+              The wordmark is set in the same mono as everything else and then
+              defaced, which is the whole joke of the look: the interface is a
+              readout, and the branding is sprayed over the top of it.
+
+              The spray word is `aria-hidden` and the mono word carries the
+              text, so the heading still reads as "trickshot" to anything that
+              is not looking at it.
+            */}
+            <h1 className="font-mono text-[30px] font-bold tracking-[-0.04em] text-tx transition-colors group-hover:text-tx2 sm:text-[38px]">
+              trick<span className="text-tx3">_</span>shot
+            </h1>
+            <span
+              aria-hidden
+              className="pointer-events-none absolute top-1/2 left-[47%] -translate-y-[54%] -rotate-[6deg] font-display text-[38px] leading-none text-spray sm:text-[48px]"
+            >
+              SHOT
+            </span>
           </button>
           <a
             href="https://github.com/nathanliow/trickshot"
@@ -137,10 +179,14 @@ export function HistoryReplay({
             </svg>
           </a>
         </div>
-        <p className="mt-2.5 max-w-[62ch] text-[14.5px] leading-relaxed text-tx2">
+        {/* Terminal line rather than a sentence: the same voice the controls
+            are written in, and the caret says the page is waiting on you. */}
+        <p className="mt-3 max-w-none font-mono text-[11px] leading-relaxed tracking-[0.02em] text-amber">
+          &gt;{" "}
           {readOnly
-            ? "Solana tokens rebuilt from the chain. Pick one, then play back what any wallet did on it."
-            : "Rebuild any Solana token from the chain, then play back what a wallet did on it."}
+            ? "solana_tokens_rebuilt_from_chain — pick one, play back any wallet"
+            : "rebuild_any_solana_token_from_chain — then replay what a wallet did"}
+          <span className="blink ml-1 inline-block">_</span>
         </p>
       </header>
 
@@ -153,6 +199,7 @@ export function HistoryReplay({
            *  opening its replay should not fetch the same thing again. */
           preloaded={history.wallet === playing.wallet ? history : undefined}
           canCompute={!readOnly}
+          autoClip={playing.auto}
           onClose={() => setPlaying(null)}
         />
       )}
@@ -169,44 +216,71 @@ export function HistoryReplay({
             e.preventDefault();
             void load();
           }}
-          className="flex flex-col gap-4 sm:flex-row sm:items-end"
+          className="flex flex-col gap-4"
         >
-          <label className="flex min-w-0 flex-[3] flex-col gap-1.5">
-            <span className="font-mono text-[9.5px] tracking-[0.14em] text-tx3 uppercase">
-              Token mint
+          <div className="flex flex-col gap-4 sm:flex-row">
+            <label className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <span className="font-mono text-[9.5px] tracking-[0.14em] text-tx3">
+                &gt; token_mint
+              </span>
+              <input
+                value={mint}
+                onChange={(e) => setMint(e.target.value)}
+                placeholder={
+                  readOnly ? "a mint that is on this site" : "paste a mint address"
+                }
+                spellCheck={false}
+                autoComplete="off"
+                className="min-w-0 border border-line-strong bg-ink-900 px-3 py-2.5 font-mono text-[12px] text-tx placeholder:text-tx3 focus:border-amber focus:outline-none"
+              />
+            </label>
+            <label className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <span className="flex items-baseline gap-2 font-mono text-[9.5px] tracking-[0.14em] text-tx3">
+                &gt; wallet_address
+                {/* Optional for `build`, required for the one-shot — said here
+                    rather than only in a disabled button nobody can hover. */}
+                <span className="text-tx3/70">required_for_video</span>
+              </span>
+              <input
+                value={wallet}
+                onChange={(e) => setWallet(e.target.value)}
+                placeholder="whose trades to replay"
+                spellCheck={false}
+                autoComplete="off"
+                className="min-w-0 border border-line-strong bg-ink-900 px-3 py-2.5 font-mono text-[12px] text-tx placeholder:text-tx3 focus:border-amber focus:outline-none"
+              />
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {/*
+              The one-shot is the loud button because it is the whole point of
+              the page: two fields in, a file out, nothing pressed in between.
+              `build` stays because it answers the other question — who won on
+              this token — which needs no wallet and produces no file.
+            */}
+            <button
+              type="button"
+              onClick={() => void load(undefined, true)}
+              disabled={loading || !mint.trim() || !wallet.trim()}
+              title="Rebuild the token, replay this wallet on it, and save the clip — all of it without stopping"
+              className="cursor-pointer border border-mint bg-mint/15 px-5 py-2.5 font-mono text-[10px] tracking-[0.12em] text-mint uppercase transition-colors hover:bg-mint/25 disabled:cursor-default disabled:border-line-strong disabled:bg-transparent disabled:text-tx3"
+            >
+              {loading ? "working…" : "generate_video"}
+            </button>
+            <button
+              type="submit"
+              disabled={loading || !mint.trim()}
+              className="cursor-pointer border border-line-strong px-5 py-2.5 font-mono text-[10px] tracking-[0.12em] text-tx2 uppercase transition-colors hover:border-amber hover:text-amber disabled:cursor-default disabled:opacity-40"
+            >
+              {loading ? "loading…" : readOnly ? "open" : "build_only"}
+            </button>
+            <span className="font-mono text-[10px] text-tx3">
+              {wallet.trim()
+                ? "video: builds, plays, records, downloads"
+                : "add a wallet to get a video"}
             </span>
-            <input
-              value={mint}
-              onChange={(e) => setMint(e.target.value)}
-              placeholder={
-                readOnly ? "paste a mint that is on this site" : "paste a mint address"
-              }
-              spellCheck={false}
-              autoComplete="off"
-              className="min-w-0 rounded-xs border border-line-strong bg-ink-900 px-3 py-2.5 font-mono text-[12px] text-tx placeholder:text-tx3 focus:border-amber/50 focus:outline-none"
-            />
-          </label>
-          <label className="flex min-w-0 flex-[3] flex-col gap-1.5">
-            <span className="flex items-baseline gap-2 font-mono text-[9.5px] tracking-[0.14em] text-tx3 uppercase">
-              Wallet
-              <span className="tracking-normal normal-case">optional</span>
-            </span>
-            <input
-              value={wallet}
-              onChange={(e) => setWallet(e.target.value)}
-              placeholder="skip straight to one wallet's replay"
-              spellCheck={false}
-              autoComplete="off"
-              className="min-w-0 rounded-xs border border-line-strong bg-ink-900 px-3 py-2.5 font-mono text-[12px] text-tx placeholder:text-tx3 focus:border-amber/50 focus:outline-none"
-            />
-          </label>
-          <button
-            type="submit"
-            disabled={loading || !mint.trim()}
-            className="shrink-0 cursor-pointer rounded-xs border border-amber/40 bg-amber/10 px-5 py-2.5 font-mono text-[10px] tracking-[0.12em] text-amber uppercase hover:bg-amber/20 disabled:cursor-default disabled:opacity-40"
-          >
-            {loading ? "loading…" : readOnly ? "open" : "build"}
-          </button>
+          </div>
         </form>
 
         {loading && (
