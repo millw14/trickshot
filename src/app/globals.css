@@ -53,6 +53,43 @@
   --font-sans: var(--font-mono-ui), ui-monospace, monospace;
   --font-mono: var(--font-mono-ui), ui-monospace, "SF Mono", monospace;
   --font-display: var(--font-graffiti), ui-sans-serif, system-ui, sans-serif;
+
+  /* Timing.
+
+     The reference runs a single curve — `.5s ease-out` — on 15+ rules, and
+     departs from it only where the motion means something different: `.25s`
+     for a bar whose width is a measurement, `.2s` for a scale or opacity pop,
+     `75ms` for the pointer label, `1.2s` for a block of text unfolding. This
+     app had no such agreement. About twenty bare `transition-colors` ran at
+     Tailwind's 150ms on cubic-bezier(0.4, 0, 0.2, 1), the boot progress bar at
+     100ms linear, the readout bar at 150ms, and the replay flash at 240ms and
+     620ms on a custom curve — every duration chosen on its own, none of them
+     chosen against the others.
+
+     `--ease-out-ref` is the CSS keyword `ease-out`, cubic-bezier(0, 0, 0.58, 1)
+     — deliberately not Tailwind's `ease-out`, which is cubic-bezier(0, 0, 0.2, 1)
+     and decelerates far harder. Across 500ms the two do not read alike, and
+     the reference's is the slacker of the pair.
+
+     `--default-transition-*` are Tailwind's own names, so setting them here
+     retimes every unqualified `transition`/`transition-colors` in the app at
+     once instead of waiting for each call site to opt in. Their values are
+     written out literally rather than pointed at `--ease-out-ref`: Tailwind
+     drops theme variables that nothing references, and chaining the timing
+     every transition in the app reads through onto a second token's survival
+     buys nothing. The duplication is one keyword and one number. */
+  --ease-out-ref: ease-out;
+  --default-transition-timing-function: ease-out;
+  --default-transition-duration: 500ms;
+
+  /* Named on Tailwind's `--transition-duration-*` namespace so each is also a
+     utility — `duration-ref`, `duration-ref-bar` — and a component never has
+     to type a bare number again. */
+  --transition-duration-ref: 500ms; /* colour, opacity, transform: the house rate */
+  --transition-duration-ref-bar: 250ms; /* a width or height that reports a value */
+  --transition-duration-ref-pop: 200ms; /* scale and opacity pops */
+  --transition-duration-ref-cursor: 75ms; /* pointer-tracked, must feel attached */
+  --transition-duration-ref-expand: 1200ms; /* max-height unfolding a text block */
 }
 
 :root {
@@ -487,6 +524,169 @@ input[type="checkbox"]:checked {
     transform 620ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+/* --------------------------------------------------------------- controls */
+
+/* The reference's one button.
+
+   Rest is the inverted state — white ground, black text — on a page that is
+   black everywhere else, so the button is the brightest object on screen and
+   reads as a physical key rather than a region of the layout. Hover flips it
+   to black with terminal green. Then `:active` returns it to the REST state
+   instead of pressing darker, which is backwards against every button
+   convention and is the reason to copy it: the press reads as the control
+   snapping out from under the pointer rather than being pushed into the page.
+   Anyone tidying this up into a darker `:active` has removed the signature.
+
+   The corner is the one thing we do not take. The reference rounds it
+   `.25rem .25rem 1rem` — small on three corners, a scoop out of the
+   bottom-right — and it is the shape their whole card system repeats. Here
+   every `--radius-*` is 0, so that bevel would be the single curve on the
+   page and would read as a mistake rather than a signature. We keep the
+   colour inversion, which is what actually carries it, and square the corner.
+
+   Lowercase is theirs too: authored copy can be sentence case and still comes
+   out in the house voice. It does mean a label that is really an identifier —
+   a token symbol, a mint — must not be set inside this class, because
+   lowercasing it changes what it says. */
+.btn-ref {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  text-transform: lowercase;
+  font-weight: 400;
+  padding: 1.1875rem 1.5rem;
+  border-radius: 0;
+  background-color: var(--color-tx);
+  color: var(--color-ink-900);
+  cursor: pointer;
+  /* Colour only, so this survives `prefers-reduced-motion` untouched — that
+     query is about movement, and a cross-fade between two colours has none. */
+  transition:
+    color var(--transition-duration-ref) var(--ease-out-ref),
+    background-color var(--transition-duration-ref) var(--ease-out-ref);
+}
+
+/* Gated to pointer devices for the reason the reference gates its
+   bracket-link cross-fade: a touch tap leaves `:hover` stuck on afterwards,
+   and because the rest state here is the bright one, a button frozen in hover
+   looks switched off. */
+@media (hover: hover) {
+  .btn-ref:hover {
+    background-color: var(--color-ink-900);
+    color: var(--color-amber);
+  }
+}
+
+.btn-ref:active {
+  background-color: var(--color-tx);
+  color: var(--color-ink-900);
+}
+
+/* #4d4d4d is the reference's dead-control grey and gets no token, because
+   every named colour in this palette carries a meaning — on, produces a file,
+   loss — and "off" is the one state none of them can say. Hover and active are
+   pinned to the same pair of values so a disabled button answers a pointer with
+   nothing at all, which is the whole message. `[aria-disabled]` is listed
+   alongside `:disabled` so a link or a div styled as this button still goes
+   grey; `:disabled` alone reaches only real form controls. */
+.btn-ref:disabled,
+.btn-ref:disabled:hover,
+.btn-ref:disabled:active,
+.btn-ref[aria-disabled="true"],
+.btn-ref[aria-disabled="true"]:hover,
+.btn-ref[aria-disabled="true"]:active {
+  background-color: #4d4d4d;
+  color: var(--color-ink-900);
+  cursor: default;
+}
+
+/* ------------------------------------------------------------------- glow */
+
+/* The green bloom, as two utilities instead of a shadow retyped at every call
+   site. The reference puts `text-shadow: 0 0 1rem #2fec2f` on everything
+   meant to read as terminal output and `box-shadow: 0 0 16px #2fec2f` on the
+   loader's progress fill — nominally the same radius, written once in rem and
+   once in px. Both are kept as written rather than unified: the box version
+   sits on bars a few pixels tall, where a bloom that scaled with the root font
+   size would swallow the bar at large text settings.
+
+   `--glow` lets a single call site borrow the effect for `mint` or `signal`
+   without a second class. Unset, it is the amber the whole look is keyed to.
+
+   Neither belongs anywhere near the chart canvas — a shadow under a candle is
+   the noise the chart rules forbid, and it would have to be reproduced in the
+   recording to keep the MP4 matching the live view. */
+.glow-text {
+  text-shadow: 0 0 1rem var(--glow, var(--color-amber));
+}
+
+.glow-box {
+  box-shadow: 0 0 16px var(--glow, var(--color-amber));
+}
+
+/* --------------------------------------------------------- motion (added) */
+
+/* A tube never holds a steady brightness: the beam sags a little under load
+   and recovers. The values stay between 0.96 and 1 because the point is that
+   you cannot catch it happening — anything deeper stops reading as a screen
+   and starts reading as a page with a bug. The period is 9.4s, an odd number
+   chosen so it never falls into step with the 700ms grain shift or the 1.06s
+   caret; three cycles beating together would make a rhythm, and a CRT has
+   none. Interpolated rather than stepped, unlike the grain: this is a voltage
+   drooping, not a frame changing.
+
+   For the screen frame and chrome only, and for a leaf element rather than a
+   wrapper. Two reasons it must not go on an ancestor of the chart: it would
+   dim the candles on a cycle the recorder has to reproduce exactly for the
+   MP4 to keep matching the live view, and while the opacity is under 1 the
+   element becomes a stacking context and a containing block for any
+   `position: fixed` descendant — which would quietly re-seat the Rail, the
+   grain overlay and the replay modal out of the z-index map they were built
+   against. */
+@keyframes crt-flicker {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  8% {
+    opacity: 0.97;
+  }
+  9% {
+    opacity: 1;
+  }
+  38% {
+    opacity: 0.985;
+  }
+  41% {
+    opacity: 0.96;
+  }
+  43% {
+    opacity: 1;
+  }
+  72% {
+    opacity: 0.98;
+  }
+  74% {
+    opacity: 1;
+  }
+  91% {
+    opacity: 0.965;
+  }
+  93% {
+    opacity: 1;
+  }
+}
+
+.crt-flicker {
+  /* Declared, not inherited, so the reduced-motion override has an end state
+     to fall back to. This is the value the flicker is a deviation from, which
+     makes `animation: none` there sufficient on its own — the opposite of
+     `.replay-wash`, which starts at 0 and has to be forced back to it. */
+  opacity: 1;
+  animation: crt-flicker 9.4s linear infinite;
+}
+
 /* Everything decorative stops. The grain in particular is a full-screen
    flicker, which is the exact thing this query exists for. */
 @media (prefers-reduced-motion: reduce) {
@@ -504,9 +704,15 @@ input[type="checkbox"]:checked {
     opacity: 0;
   }
 
+  /* `.crt-flicker` needs no companion `opacity` the way `.replay-wash` does:
+     it declares `opacity: 1` on the class itself, so dropping the animation
+     leaves it at full brightness, which is the state the flicker departs
+     from. Any animation added here that starts from a value it never returns
+     to needs its own rule above, not a place in this list. */
   .grain::after,
   .blink,
   .readout-sweep,
+  .crt-flicker,
   .glitch::before,
   .glitch::after {
     animation: none;

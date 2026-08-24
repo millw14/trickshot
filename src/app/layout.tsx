@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Martian_Mono, Rubik_Spray_Paint } from "next/font/google";
 import { Analytics } from "@vercel/analytics/next";
 import { Boot } from "@/components/Boot";
+import { AudioDock, ScreenFrame, Ticker } from "@/components/Chrome";
 import { Rail } from "@/components/ui";
 import "./globals.css";
 
@@ -42,7 +43,15 @@ export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={`${mono.variable} ${graffiti.variable}`}>
+    <html
+      lang="en"
+      className={`${mono.variable} ${graffiti.variable}`}
+      /* Boot ships an inline probe that stamps `data-boot` on this element
+         during parse, before React hydrates, so a returning visitor never sees
+         a frame of the gate. That is precisely an attribute the server could
+         not have rendered, which is what this attribute exists to allow. */
+      suppressHydrationWarning
+    >
       <body>
         {/* First child on purpose: it ships an inline probe that runs during
             parse, so a returning visitor never gets a frame of the gate they
@@ -56,10 +65,16 @@ export default function RootLayout({
           aria-hidden
           className="grain scanlines pointer-events-none fixed inset-0 z-50"
         />
+        {/* The tube the page sits inside. Below the Rail so the rail ticks are
+            not swallowed by the left bar, and far below the modal, which must
+            never be framed — a bar over the chart lands in the recording. */}
+        <ScreenFrame />
         <Rail caption="trickshot // solana replay" />
-        <main className="relative mx-auto w-full max-w-[1200px] px-4 sm:px-6">
+        <main className="relative mx-auto w-full max-w-[1200px] px-4 pb-24 sm:px-6">
           {children}
         </main>
+        <Ticker />
+        <AudioDock />
         <Analytics />
       </body>
     </html>

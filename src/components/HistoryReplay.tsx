@@ -12,6 +12,7 @@ import {
 } from "@/lib/replay";
 import { usdCompact } from "@/lib/format";
 import { WalletReplay } from "./WalletReplay";
+import { Binary, Fence, Graffiti, Print } from "./Type";
 import {
   Copy,
   cx,
@@ -155,19 +156,23 @@ export function HistoryReplay({
               defaced, which is the whole joke of the look: the interface is a
               readout, and the branding is sprayed over the top of it.
 
-              The spray word is `aria-hidden` and the mono word carries the
-              text, so the heading still reads as "trickshot" to anything that
-              is not looking at it.
+              Through `Graffiti` rather than the hand-placed overlay this used
+              to be. The rotation, the size of the spray against the word under
+              it and the nudge off centre are the same set of numbers wherever
+              a word gets sprayed, and two copies of them drift apart the first
+              time either one is tuned. The component keeps the arrangement
+              this call site established — it still reads as "trickshot" to
+              anything that is not looking at it, because the mono word carries
+              the text and the spray is `aria-hidden` decoration on top of it.
+
+              Wrapped around `shot` alone rather than the whole button, so the
+              spray is anchored to the word it is defacing instead of to a box
+              whose width the padding happens to decide.
             */}
             <h1 className="font-mono text-[30px] font-bold tracking-[-0.04em] text-tx transition-colors group-hover:text-tx2 sm:text-[38px]">
-              trick<span className="text-tx3">_</span>shot
+              trick<span className="text-tx3">_</span>
+              <Graffiti word="SHOT">shot</Graffiti>
             </h1>
-            <span
-              aria-hidden
-              className="pointer-events-none absolute top-1/2 left-[47%] -translate-y-[54%] -rotate-[6deg] font-display text-[38px] leading-none text-spray sm:text-[48px]"
-            >
-              SHOT
-            </span>
           </button>
           <a
             href="https://github.com/nathanliow/trickshot"
@@ -187,15 +192,55 @@ export function HistoryReplay({
             </svg>
           </a>
         </div>
-        {/* Terminal line rather than a sentence: the same voice the controls
-            are written in, and the caret says the page is waiting on you. */}
-        <p className="mt-3 max-w-none font-mono text-[11px] leading-relaxed tracking-[0.02em] text-amber">
-          &gt;{" "}
-          {readOnly
-            ? "solana_tokens_rebuilt_from_chain — pick one, play back any wallet"
-            : "rebuild_any_solana_token_from_chain — then replay what a wallet did"}
-          <span className="blink ml-1 inline-block">_</span>
-        </p>
+        {/*
+          Terminal line rather than a sentence: the same voice the controls are
+          written in, and the caret says the page is waiting on you.
+
+          Typed in by `Print`, which measures the finished line and pins the box
+          before it starts, so nothing under the header moves while it prints —
+          on this page that would be the whole form sliding down the screen. The
+          string is what renders on the server and under `prefers-reduced-motion`,
+          so the sentence is in the HTML either way and the caret it carries is
+          the same blinking one that was here before.
+
+          The prompt marker stays OUTSIDE the printer. A terminal shows its
+          prompt and then produces output; a `>` that types itself in would be
+          the machine writing its own prompt, and it also leaves the line with
+          nothing on it at all for the first frame. `<div>` rather than `<p>`,
+          because `Print` renders a block and a div inside a paragraph is markup
+          the browser fixes by closing the paragraph early.
+
+          `items-start`, not `items-baseline`: `Print` clips its text against a
+          measured box, and a block with hidden overflow has no baseline to
+          share — the browser synthesises one from its bottom edge, which would
+          drop the marker below the line it is marking. Both items inherit the
+          same size and leading, so aligning their tops aligns their baselines.
+        */}
+        <div className="mt-3 flex items-start gap-1.5 font-mono text-[11px] leading-relaxed tracking-[0.02em] text-amber">
+          <span aria-hidden className="glow-text shrink-0 select-none">
+            &gt;
+          </span>
+          <Print
+            className="glow-text min-w-0"
+            text={
+              readOnly
+                ? "solana_tokens_rebuilt_from_chain — pick one, play back any wallet"
+                : "rebuild_any_solana_token_from_chain — then replay what a wallet did"
+            }
+          />
+        </div>
+        {/*
+          The dead-corner filler, and it is not lorem: the `title` says what it
+          spells, so hovering it is a small reward rather than a puzzle.
+          Absolutely placed and `aria-hidden` inside the component, because
+          decoration that can push the wordmark or the terminal line around has
+          stopped being decoration. Held back until `md`, below which the header
+          has no empty corner for it to fill.
+        */}
+        <Binary
+          text="chain remembers"
+          className="absolute top-10 right-0 hidden md:block"
+        />
       </header>
 
       {playing && history && (
@@ -565,10 +610,12 @@ export function HistoryReplay({
             <div className="relative">
               {/* The prompt marker says the box is a command line, and the
                   count on the right is `found` — already computed, and until
-                  now only looked at when it was zero. */}
+                  now only looked at when it was zero. Lit, like the header's
+                  prompt: the two are the same character doing the same job,
+                  and only one of them glowing read as an oversight. */}
               <span
                 aria-hidden
-                className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 font-mono text-[12px] leading-none text-amber"
+                className="glow-text pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 font-mono text-[12px] leading-none text-amber"
               >
                 &gt;
               </span>
@@ -656,6 +703,36 @@ export function HistoryReplay({
           )}
         </>
       )}
+
+      {/*
+        The credit, in the comment fence the reference signs everything with —
+        the page talking about itself in the margin of its own source.
+
+        Outside the `history` branch on purpose: this belongs to the site, not
+        to whichever token happens to be open, so it is the last thing in the
+        document under the gallery and under a replay alike. Two lines rather
+        than one, because they answer different questions — where this came
+        from, and what the chart is actually made of. The second is worth
+        stating plainly: a candle chart of a memecoin is exactly the kind of
+        thing a visitor is right to assume was drawn from a price feed.
+      */}
+      <footer className="mt-10 flex flex-col gap-2 border-t border-line pt-4">
+        <Fence>
+          source{" "}
+          <a
+            href="https://github.com/nathanliow/trickshot"
+            target="_blank"
+            rel="noreferrer"
+            className="underline underline-offset-2 hover:no-underline"
+          >
+            github.com/nathanliow/trickshot
+          </a>
+        </Fence>
+        <Fence>
+          every candle here was built from the pool&rsquo;s own swaps, read off
+          the chain — not from a price feed
+        </Fence>
+      </footer>
     </>
   );
 }

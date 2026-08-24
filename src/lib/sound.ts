@@ -11,7 +11,7 @@
  * to start audio at all, should cost the sound and nothing else.
  */
 
-import { attach as attachMusic } from "./music";
+import { attach as attachMusic, duck as duckMusic } from "./music";
 
 export type Cue =
   | "kaching"
@@ -50,6 +50,14 @@ type Spec = {
    * reads as a stuck machine; a few cents either way is enough for the ear to
    * hear separate events instead.
    */
+  /**
+   * How far to push the music bed down while this cue rings, 0..1.
+   *
+   * Only the cues that carry a moment. Ducking on a till would pump the bed
+   * on every second bar, which is a compressor artefact rather than emphasis —
+   * so `kaching`, `buy` and `click` deliberately have none.
+   */
+  duck?: number;
   vary?: number;
 };
 
@@ -57,17 +65,17 @@ const CUES: Record<Cue, Spec> = {
   /** A till on a sell. */
   kaching: { file: "/sfx/kaching.mp3", gain: 1, minGapMs: 110, vary: 90 },
   /** The fanfare, every $20K gained. */
-  bandos: { file: "/sfx/bandos.mov", gain: 0.9, minGapMs: 400 },
+  bandos: { file: "/sfx/bandos.mov", gain: 0.9, minGapMs: 400, duck: 0.35 },
   /** A muted thump on a buy — the other half of the rhythm the sells carry. */
   buy: { file: "/sfx/buy.mp3", gain: 0.4, minGapMs: 90, vary: 160 },
   /** A drop, every $20K given back from a high. */
-  rug: { file: "/sfx/rug.mp3", gain: 0.8, minGapMs: 500 },
+  rug: { file: "/sfx/rug.mp3", gain: 0.8, minGapMs: 500, duck: 0.45 },
   /** A riser as the replay leaves the first bar. */
-  liftoff: { file: "/sfx/liftoff.mp3", gain: 0.65, minGapMs: 600 },
+  liftoff: { file: "/sfx/liftoff.mp3", gain: 0.65, minGapMs: 600, duck: 0.5 },
   /** The finale, when the wallet ends up. */
-  win: { file: "/sfx/win.mp3", gain: 0.9, minGapMs: 1500 },
+  win: { file: "/sfx/win.mp3", gain: 0.9, minGapMs: 1500, duck: 0.3 },
   /** The finale, when it does not. */
-  loss: { file: "/sfx/loss.mp3", gain: 0.75, minGapMs: 1500 },
+  loss: { file: "/sfx/loss.mp3", gain: 0.75, minGapMs: 1500, duck: 0.4 },
   /** A control being pressed. */
   click: { file: "/sfx/click.mp3", gain: 0.35, minGapMs: 40 },
 };
@@ -168,6 +176,14 @@ export function play(cue: Cue, level = 1): void {
     source.connect(trim);
     trim.connect(master);
     source.start();
+    /**
+     * Push the bed down under the cues that carry a moment.
+     *
+     * Held for roughly the clip's own length, so the music comes back as the
+     * cue finishes rather than while it is still ringing. A no-op when there
+     * is no music playing, which is why it can be called unconditionally.
+     */
+    if (spec.duck) duckMusic(spec.duck, buffer.duration * 1000);
   } catch {
     // Nothing to do; the replay carries on silently.
   }
