@@ -174,6 +174,25 @@ body {
   animation: blink 1.06s steps(1) infinite;
 }
 
+/* An indeterminate bar, for the wait whose length is not knowable. Travels
+   the full track and back rather than looping in one direction, so it never
+   jumps from the right edge to the left. */
+@keyframes readout-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  50% {
+    transform: translateX(300%);
+  }
+  100% {
+    transform: translateX(-100%);
+  }
+}
+
+.readout-sweep {
+  animation: readout-sweep 1.8s ease-in-out infinite;
+}
+
 /* Chromatic split. Two offset copies of the text in the two signal colours,
    nudged on a stutter. Cheap, and it only touches the shell — never a number
    anyone has to read. */
@@ -259,6 +278,7 @@ body {
 
   .grain::after,
   .blink,
+  .readout-sweep,
   .glitch::before,
   .glitch::after {
     animation: none;

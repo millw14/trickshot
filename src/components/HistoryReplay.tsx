@@ -12,7 +12,7 @@ import {
 } from "@/lib/replay";
 import { usdCompact } from "@/lib/format";
 import { WalletReplay } from "./WalletReplay";
-import { Copy, cx, Label, Panel, PlayButton } from "./ui";
+import { Copy, cx, Label, Panel, PlayButton, Readout } from "./ui";
 
 /**
  * Replay for any token, reconstructed on demand.
@@ -284,11 +284,14 @@ export function HistoryReplay({
         </form>
 
         {loading && (
-          <p className="mt-4 border-t border-line pt-3 font-mono text-[11px] text-tx3">
-            Finding the busiest pool, then reading windows across the
-            token&rsquo;s whole life. About ten seconds the first time, then
-            it&rsquo;s cached.
-          </p>
+          <div className="mt-4 border-t border-line pt-4">
+            <Readout label="reading_chain" />
+            <p className="mt-2.5 font-mono text-[10.5px] text-tx3">
+              Finding the busiest pool, then reading windows across the
+              token&rsquo;s whole life. About ten seconds the first time, then
+              it&rsquo;s cached.
+            </p>
+          </div>
         )}
         {history?.error && (
           <p className="mt-4 border-t border-line pt-3 font-mono text-[11px] text-signal">

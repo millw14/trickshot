@@ -115,6 +115,67 @@ export function Copy({ value, label }: { value: string; label?: string }) {
   );
 }
 
+/**
+ * A terminal progress readout.
+ *
+ * Two jobs, because the page has two waits and they are not the same kind.
+ * Rebuilding a token takes about ten seconds and there is no way to know how
+ * far through it is — the work is windows read across the chain, not a count —
+ * so `value` is omitted and the bar sweeps to say "still going". Recording a
+ * clip knows exactly which bar it is on, so it fills.
+ *
+ * Both are square and hard-edged; a rounded, easing progress bar belongs to a
+ * different interface than this one.
+ */
+export function Readout({
+  label,
+  value,
+  children,
+}: {
+  label: string;
+  /** 0..1 when it is knowable. Omitted means indeterminate. */
+  value?: number;
+  /** A control that belongs on the same line, such as cancel. */
+  children?: ReactNode;
+}) {
+  const pct = value === undefined ? null : Math.round(value * 100);
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="font-mono text-[10.5px] tracking-[0.1em] text-amber">
+          &gt; {label}
+          <span className="blink ml-0.5 inline-block">_</span>
+        </span>
+        {pct !== null && (
+          <span className="tnum font-mono text-[10.5px] text-amber">{pct}%</span>
+        )}
+      </div>
+      <div className="flex items-center gap-3">
+        <div
+          className="relative h-3 flex-1 overflow-hidden border border-amber/60 bg-ink-900 p-[2px]"
+          role="progressbar"
+          aria-label={label}
+          aria-valuenow={pct ?? undefined}
+          aria-valuemin={pct === null ? undefined : 0}
+          aria-valuemax={pct === null ? undefined : 100}
+        >
+          <div
+            className={cx(
+              "h-full bg-amber",
+              // The glow is what makes it read as a lit bar rather than a
+              // filled rectangle, and it is the one soft edge in the design.
+              "shadow-[0_0_10px_var(--color-amber)]",
+              pct === null ? "readout-sweep w-1/3" : "transition-[width] duration-150",
+            )}
+            style={pct === null ? undefined : { width: `${pct}%` }}
+          />
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 /** Play glyph for a control whose whole job is "start this replay". */
 export function PlayButton({
   onClick,

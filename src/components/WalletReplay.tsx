@@ -17,7 +17,15 @@ import {
   prepare as prepareSound,
   rearm as rearmSound,
 } from "@/lib/sound";
-import { Copy, cx, Label, useAutoPlay, useEffects, useStoredFlag } from "./ui";
+import {
+  Copy,
+  cx,
+  Label,
+  Readout,
+  useAutoPlay,
+  useEffects,
+  useStoredFlag,
+} from "./ui";
 
 /**
  * One wallet's trades on one token, played back on the real chart.
@@ -1195,25 +1203,18 @@ export function WalletReplay({
         )}
 
         {clipping !== null && (
-          <div className="mt-4 flex items-center gap-3">
-            <div className="h-1 flex-1 overflow-hidden rounded-full bg-ink-700">
-              <div
-                className="h-full bg-mint transition-[width] duration-150"
-                style={{ width: `${Math.round(clipping * 100)}%` }}
-              />
-            </div>
-            <span className="tnum font-mono text-[11px] text-tx3">
-              {Math.round(clipping * 100)}%
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                abortClip.current = true;
-              }}
-              className="cursor-pointer rounded-xs border border-line-strong px-2 py-1 font-mono text-[10px] tracking-[0.12em] text-tx3 uppercase hover:text-tx2"
-            >
-              cancel
-            </button>
+          <div className="mt-4">
+            <Readout label="recording_clip" value={clipping}>
+              <button
+                type="button"
+                onClick={() => {
+                  abortClip.current = true;
+                }}
+                className="cursor-pointer border border-line-strong px-2 py-1 font-mono text-[10px] tracking-[0.12em] text-tx3 uppercase hover:text-tx2"
+              >
+                cancel
+              </button>
+            </Readout>
           </div>
         )}
 
