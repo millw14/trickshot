@@ -11,7 +11,12 @@ import {
 } from "@/lib/replay";
 import { usdCompact } from "@/lib/format";
 import { bestContainer, record, save } from "@/lib/record";
-import { captureTrack, play as playCue, prepare as prepareSound } from "@/lib/sound";
+import {
+  captureTrack,
+  play as playCue,
+  prepare as prepareSound,
+  rearm as rearmSound,
+} from "@/lib/sound";
 import { Copy, cx, Label, useAutoPlay, useEffects, useStoredFlag } from "./ui";
 
 /**
@@ -181,6 +186,7 @@ export function WalletReplay({
   label,
   preloaded,
   canCompute = false,
+  autoClip = false,
   onClose,
 }: {
   mint: string;
@@ -196,6 +202,16 @@ export function WalletReplay({
   preloaded?: TokenHistory;
   /** Linked wallets are worked out where writes are possible; read anywhere. */
   canCompute?: boolean;
+  /**
+   * Record and save the clip as soon as the chart can be recorded, without
+   * anyone pressing anything.
+   *
+   * For the one-shot path, where a wallet and a mint are the whole input and
+   * the answer wanted is the file. It fires ONCE per mounted replay — see
+   * `autoFired` — because the recorder sets state this would otherwise watch,
+   * and a second pass would start over the top of the first.
+   */
+  autoClip?: boolean;
   onClose: () => void;
 }) {
   const [raw, setRaw] = useState<Replay | null>(null);
@@ -241,6 +257,15 @@ export function WalletReplay({
    * twenty thousand, not on wobbling across a line.
    */
   const tier = useRef(0);
+  /**
+   * The best the wallet has been worth so far, and how many $20K steps it has
+   * given back from it. The mirror of `tier`, and kept separately because a
+   * drawdown is measured from the high rather than from zero.
+   */
+  const peak = useRef(0);
+  const dip = useRef(0);
+  /** Whether this pass has already sounded its ending. */
+  const finale = useRef(false);
   /** Null when not recording; otherwise 0..1. */
   const [clipping, setClipping] = useState<number | null>(null);
   const abortClip = useRef(false);
@@ -372,7 +397,7 @@ export function WalletReplay({
         height: 340,
         layout: {
           background: { color: "transparent" },
-          textColor: "#8a93a6",
+          textColor: "#8c8c8c",
           attributionLogo: false,
         },
         grid: {
@@ -410,15 +435,15 @@ export function WalletReplay({
       const series =
         mode === "candles"
           ? chart.addSeries(lwc.CandlestickSeries, {
-              upColor: "#3fd08a",
-              downColor: "#ff5c5c",
+              upColor: "#2fec2f",
+              downColor: "#f61b5c",
               borderVisible: false,
-              wickUpColor: "#3fd08a",
-              wickDownColor: "#ff5c5c",
+              wickUpColor: "#2fec2f",
+              wickDownColor: "#f61b5c",
               priceFormat: asCap ? capFormat : priceFormat,
             })
           : chart.addSeries(lwc.LineSeries, {
-              color: "#f0b429",
+              color: "#d8fa06",
               lineWidth: 2,
               priceFormat: asCap ? capFormat : priceFormat,
             });
@@ -521,7 +546,7 @@ export function WalletReplay({
       .map((g) => ({
         time: g.time,
         position: g.isBuy ? "belowBar" : "aboveBar",
-        color: g.isBuy ? "#3fd08a" : "#ff5c5c",
+        color: g.isBuy ? "#2fec2f" : "#f61b5c",
         shape: "circle",
         text: labelled.has(`${g.time}:${g.isBuy}:${g.wallet ?? ""}`)
           ? label(g)
@@ -647,9 +672,9 @@ export function WalletReplay({
   /**
    * Sound follows the bar, not the fills list.
    *
-   * A kaching for every bar that sold something — one per bar rather than one
-   * per fill, or a router splitting a sale across a dozen pools would fire a
-   * dozen tills at once.
+   * A cue for every bar that traded — one per bar rather than one per fill, or
+   * a router splitting a sale across a dozen pools would fire a dozen tills at
+   * once.
    */
   const FANFARE_AT = 20_000;
   useEffect(() => {
@@ -657,27 +682,77 @@ export function WalletReplay({
     const bar = data.candles[at];
     if (!bar) return;
 
+    /**
+     * The opening bar gets the riser and nothing else; the closing bar gets
+     * the ending and nothing else. Those are the two frames a clip is trimmed
+     * to, and a till landing across either is what makes a recording sound
+     * like it began or stopped by accident.
+     */
+    if (at === 0) {
+      // A loop should sound like the first pass. The gap that suppresses
+      // repeats is measured against the previous pass otherwise, which
+      // swallows whichever cue happens to open the second one.
+      rearmSound();
+      const opening = data.points[0]?.total ?? 0;
+      tier.current = Math.max(Math.floor(opening / FANFARE_AT), 0);
+      peak.current = opening;
+      dip.current = 0;
+      finale.current = false;
+      playCue("liftoff");
+      return;
+    }
+
+    if (at >= data.candles.length - 1) {
+      if (finale.current) return;
+      finale.current = true;
+      playCue((data.points[at]?.total ?? 0) >= 0 ? "win" : "loss");
+      return;
+    }
+
     const iv = data.interval;
-    const sold = data.trades.some(
-      (t) =>
-        t.kind !== "transfer" &&
-        !t.isBuy &&
-        t.usd > 0 &&
-        Math.floor(t.ts / iv) * iv === bar.t,
-    );
-    if (sold) playCue("kaching");
+    const traded = (buying: boolean) =>
+      data.trades.some(
+        (t) =>
+          t.kind !== "transfer" &&
+          t.isBuy === buying &&
+          t.usd > 0 &&
+          Math.floor(t.ts / iv) * iv === bar.t,
+      );
+    if (traded(false)) playCue("kaching");
+    // Under the till on purpose: buys land on far more bars than sells do, and
+    // at equal weight they are all anyone hears.
+    if (traded(true)) playCue("buy");
+
+    const total = data.points[at]?.total ?? 0;
 
     /**
      * Once per $20K gained. A bar that leaps several steps at once still
      * sounds once — five fanfares stacked on one frame is noise, not emphasis.
-     * Rewinding to the start arms it again, so a second play sounds the same.
      */
-    const total = data.points[at]?.total ?? 0;
     const reached = Math.floor(total / FANFARE_AT);
-    if (at === 0) tier.current = Math.max(reached, 0);
-    else if (reached > tier.current) {
+    if (reached > tier.current) {
       tier.current = reached;
       playCue("bandos");
+    }
+
+    /**
+     * And its mirror, once per $20K handed back. Measured from the run's high
+     * rather than from the previous bar, so a slide spread over twenty bars is
+     * still heard — what is worth sounding is the distance from the best it
+     * got, not how much any single bar fell.
+     *
+     * A new high resets the count, so the next slide is heard from its own
+     * first step down instead of having to beat the deepest drawdown so far.
+     */
+    if (total > peak.current) {
+      peak.current = total;
+      dip.current = 0;
+    } else {
+      const given = Math.floor((peak.current - total) / FANFARE_AT);
+      if (given > dip.current) {
+        dip.current = given;
+        playCue("rug");
+      }
     }
   }, [at, data, playing, soundOn]);
 
@@ -740,20 +815,20 @@ export function WalletReplay({
         const y = (34 + f.slot * 42 + 26 - rise) * k;
 
         ctx.globalAlpha = alpha;
-        ctx.fillStyle = f.isBuy ? "#35d399" : "#ff5a5a";
-        ctx.font = `800 ${26 * k}px ui-monospace, "JetBrains Mono", "SF Mono", monospace`;
+        ctx.fillStyle = f.isBuy ? "#2fec2f" : "#f61b5c";
+        ctx.font = `800 ${26 * k}px "Martian Mono", ui-monospace, "SF Mono", monospace`;
         const head = `${usdCompact(f.usd)} ${f.isBuy ? "BUY" : "SELL"}`;
         const tail = ` (${capLabel(f.cap)}${asCap ? " MC" : ""})`;
         const headWidth = ctx.measureText(head).width;
-        ctx.font = `700 ${17 * k}px ui-monospace, "JetBrains Mono", "SF Mono", monospace`;
+        ctx.font = `700 ${17 * k}px "Martian Mono", ui-monospace, "SF Mono", monospace`;
         const tailWidth = ctx.measureText(tail).width;
         const left = width / 2 - (headWidth + tailWidth) / 2;
 
         ctx.textAlign = "left";
-        ctx.font = `800 ${26 * k}px ui-monospace, "JetBrains Mono", "SF Mono", monospace`;
+        ctx.font = `800 ${26 * k}px "Martian Mono", ui-monospace, "SF Mono", monospace`;
         ctx.fillText(head, left, y);
-        ctx.fillStyle = "#98a2b0";
-        ctx.font = `700 ${17 * k}px ui-monospace, "JetBrains Mono", "SF Mono", monospace`;
+        ctx.fillStyle = "#b4b4b4";
+        ctx.font = `700 ${17 * k}px "Martian Mono", ui-monospace, "SF Mono", monospace`;
         ctx.fillText(tail, left + headWidth, y);
         ctx.globalAlpha = 1;
       });
@@ -815,7 +890,7 @@ export function WalletReplay({
            * own. Drawn straight onto the previous frame, every bar stayed on
            * screen for the rest of the recording and the whole thing smeared.
            */
-          ctx.fillStyle = "#0a0b0d";
+          ctx.fillStyle = "#000000";
           ctx.fillRect(0, 0, width, height);
           ctx.drawImage(a.chart.takeScreenshot(), 0, 0, width, height);
           drawFlashes(ctx, width, height);
@@ -937,6 +1012,23 @@ export function WalletReplay({
 
   /** Decided once: what this browser can actually record. */
   const container = useMemo(() => bestContainer(), []);
+
+  /**
+   * The one-shot path: record without being asked.
+   *
+   * Waits on `chartBuilt` rather than on `data`, because `exportClip` reads the
+   * live chart handle and the data landing is not the same moment the chart
+   * exists to be screenshotted. A latch rather than a dependency guard — the
+   * recorder drives `at` and `playing`, both of which this effect would
+   * otherwise see change and start a second recording over the first.
+   */
+  const autoFired = useRef(false);
+  useEffect(() => {
+    if (!autoClip || autoFired.current) return;
+    if (!container || !api.current || !data || data.candles.length < 2) return;
+    autoFired.current = true;
+    void exportClip();
+  }, [autoClip, chartBuilt, container, data, exportClip]);
 
   const now: ReplayPoint | undefined = data?.points[Math.min(at, (data?.points.length ?? 1) - 1)];
   const up = (now?.total ?? 0) >= 0;
@@ -1132,7 +1224,21 @@ export function WalletReplay({
           </p>
         )}
 
-        <div className="mt-5 flex flex-wrap items-center gap-3">
+        <div
+          className="mt-5 flex flex-wrap items-center gap-3"
+          /**
+           * One delegated handler rather than a call inside each button.
+           *
+           * This row gains and loses controls as a replay loads, and a per-
+           * button call is exactly the thing that gets forgotten on the next
+           * control added. Capture phase so it still sounds for a button whose
+           * own handler stops propagation.
+           */
+          onClickCapture={(e) => {
+            if (!soundOn) return;
+            if ((e.target as HTMLElement).closest("button")) playCue("click");
+          }}
+        >
           <button
             type="button"
             onClick={() => {
@@ -1222,7 +1328,7 @@ export function WalletReplay({
               // Decoding needs a user gesture; this click is one.
               if (next) void prepareSound();
             }}
-            title="A till for every bar that sold, and a fanfare past $20K"
+            title="A till on a sell, a thump on a buy, a fanfare every $20K made and a drop every $20K given back"
             className={cx(
               "cursor-pointer rounded-xs border px-2 py-1.5 font-mono text-[10px] tracking-[0.1em] uppercase",
               soundOn

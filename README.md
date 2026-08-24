@@ -102,7 +102,7 @@ Worth knowing before trusting a number.
     src/server/store      anything built, kept between requests
     src/components        the chart, the replay, the boards
     src/lib/record        the replay, recorded to MP4
-    src/lib/sound         a till on a sell, a fanfare every $20K
+    src/lib/sound         the cues, and how loud and how often each may fire
 
 The reasoning behind each decision — and the measurements that forced it — is in
 the comments, next to the code it explains.
