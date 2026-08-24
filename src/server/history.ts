@@ -38,6 +38,7 @@ import {
   saveSeries,
   type BuiltToken,
 } from "./store";
+import { optional, rpcCall, UpstreamError } from "./upstream";
 
 /**
  * A token's whole life, rebuilt from archival transactions.
@@ -258,6 +259,16 @@ export interface ArchiveFilters {
   status?: "succeeded" | "failed" | "any";
 }
 
+/**
+ * A page of transactions, or the reason there is none.
+ *
+ * Every caller here reads a `null` as "nothing happened on that address in
+ * that window" and carries on — which is right, and was catastrophic while
+ * a 429, a revoked key and a timeout returned `null` too. A throttled first
+ * build of a busy token reported it as a token with no swaps, which is a
+ * statement about the token that was simply untrue. Now only a genuinely empty
+ * answer is `null` and a failure to ask throws; see `upstream.ts`.
+ */
 async function archive(
   address: string,
   paginationToken?: string,
@@ -267,35 +278,23 @@ async function archive(
   /** "signatures" costs ten credits flat and a fraction of the bytes. */
   transactionDetails: "full" | "signatures" = "full",
 ): Promise<{ data: unknown[]; paginationToken?: string } | null> {
-  try {
-    const res = await fetch(config.rpcUrl, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      signal: AbortSignal.timeout(25_000),
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: "history",
-        method: "getTransactionsForAddress",
-        // POSITIONAL params. The documented object form is rejected outright.
-        params: [
-          address,
-          {
-            transactionDetails,
-            sortOrder,
-            limit,
-            maxSupportedTransactionVersion: 0,
-            ...(filters ? { filters } : {}),
-            ...(paginationToken ? { paginationToken } : {}),
-          },
-        ],
-      }),
-    });
-    if (!res.ok) return null;
-    const body = (await res.json()) as { result?: { data: unknown[]; paginationToken?: string } };
-    return body.result ?? null;
-  } catch {
-    return null;
-  }
+  return rpcCall<{ data: unknown[]; paginationToken?: string }>(
+    config.rpcUrl,
+    "getTransactionsForAddress",
+    // POSITIONAL params. The documented object form is rejected outright.
+    [
+      address,
+      {
+        transactionDetails,
+        sortOrder,
+        limit,
+        maxSupportedTransactionVersion: 0,
+        ...(filters ? { filters } : {}),
+        ...(paginationToken ? { paginationToken } : {}),
+      },
+    ],
+    25_000,
+  );
 }
 
 /**
@@ -495,6 +494,8 @@ function decodeBase58(value: string): Buffer {
   try {
     return Buffer.from(bs58.decode(value));
   } catch {
+    // Nothing upstream to report: the transaction is already in hand and this
+    // is one instruction inside it that will not decode, which costs a fill.
     return Buffer.alloc(0);
   }
 }
@@ -591,20 +592,15 @@ async function tokenSupply(mint: string): Promise<number> {
   return amount > 0 ? amount / 10 ** decimals : 0;
 }
 
+/**
+ * The plain RPC calls, which are read the same way.
+ *
+ * A JSON-RPC error arrives with HTTP 200 and an `error` member, so checking
+ * `res.ok` and then reading `result` saw `undefined` and called a rejected key
+ * an empty answer: a supply of zero, rather than a supply nobody would give.
+ */
 async function rpc<T>(method: string, params: unknown[]): Promise<T | null> {
-  try {
-    const res = await fetch(config.rpcUrl, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      signal: AbortSignal.timeout(20_000),
-      body: JSON.stringify({ jsonrpc: "2.0", id: "history", method, params }),
-    });
-    if (!res.ok) return null;
-    const body = (await res.json()) as { result?: T };
-    return body.result ?? null;
-  } catch {
-    return null;
-  }
+  return rpcCall<T>(config.rpcUrl, method, params, 20_000);
 }
 
 /**
@@ -775,6 +771,51 @@ const NOMINATION_PER_WINDOW = Number(process.env.HISTORY_NOMINATION_PER ?? 25);
  */
 const NOMINATION_POOLS = Number(process.env.HISTORY_NOMINATION_POOLS ?? 8);
 
+/**
+ * A fan-out of nomination samples, minus whichever pages did not come back.
+ *
+ * Both nomination sources open several hundred archive calls at once, and a
+ * bare `Promise.all` over them fails the entire board on the first 429 — for
+ * reads whose only job is to SUGGEST wallets that `exactBoard` afterwards
+ * reads in full. A lost page costs a candidate, and often not even that: the
+ * three nomination sources overlap on exactly the wallets that matter.
+ *
+ * Every page failing is a different event. That is the key or the endpoint
+ * being unreachable rather than a gap in a sample, and answering it with an
+ * empty candidate list would report a busy token as one nobody has traded —
+ * the lie this module was rewritten to remove. So the first fault is rethrown.
+ * A rejection that is not an upstream fault is a bug in this file and is never
+ * tolerated, for the reason `optional` gives.
+ */
+async function samples<T>(
+  runs: Promise<T>[],
+  /**
+   * Counts the samples an upstream fault cost.
+   *
+   * Dropping one is the right call — a single throttled window out of several
+   * hundred should not fail a board. But nomination built from half its
+   * samples finds fewer candidates, and that candidate list is then WRITTEN
+   * DOWN and reused by every later update, which never re-nominates. Without
+   * this count a quiet degradation becomes the token's permanent answer.
+   */
+  tally?: { dropped: number },
+): Promise<T[]> {
+  const settled = await Promise.allSettled(runs);
+  const kept: T[] = [];
+  let fault: UpstreamError | undefined;
+  for (const one of settled) {
+    if (one.status === "fulfilled") {
+      kept.push(one.value);
+      continue;
+    }
+    if (!(one.reason instanceof UpstreamError)) throw one.reason;
+    if (tally) tally.dropped += 1;
+    if (!fault) fault = one.reason;
+  }
+  if (kept.length === 0 && fault) throw fault;
+  return kept;
+}
+
 async function nominees(
   venue: Venue,
   mint: string,
@@ -782,6 +823,8 @@ async function nominees(
   last: number,
   pools: string[],
   sol: SolPriceHistory,
+  /** See `samples`: a nomination degraded by faults must not be cached. */
+  tally?: { dropped: number },
 ): Promise<Swap[]> {
   // The charted book first, then the next largest, deduped.
   const books = [venue.pool, ...pools.filter((p) => p !== venue.pool)].slice(
@@ -793,7 +836,7 @@ async function nominees(
   const perPool = Math.max(4, Math.floor(NOMINATION_WINDOWS / books.length));
   const step = Math.max(1, Math.floor((last - first) / perPool));
 
-  const pages = await Promise.all(
+  const pages = await samples(
     books.flatMap((book) =>
       Array.from({ length: perPool }, (_, i) =>
         archive(
@@ -805,6 +848,7 @@ async function nominees(
         ),
       ),
     ),
+    tally,
   );
 
   /**
@@ -904,6 +948,8 @@ async function bigTrades(
   candles: Candle[],
   pools: string[],
   sol: SolPriceHistory,
+  /** See `samples`: a nomination degraded by faults must not be cached. */
+  tally?: { dropped: number },
 ): Promise<Swap[]> {
   if (candles.length === 0) return [];
   const books = [venue.pool, ...pools.filter((p) => p !== venue.pool)].slice(
@@ -931,7 +977,7 @@ async function bigTrades(
    * see it, and its sells went through Meteora, so a whale query pointed at
    * the PumpSwap pool could not either.
    */
-  const pages = await Promise.all(
+  const pages = await samples(
     books.flatMap((book) =>
       windows.map((w) =>
         archive(
@@ -953,6 +999,7 @@ async function bigTrades(
         ),
       ),
     ),
+    tally,
   );
 
   const swaps: Swap[] = [];
@@ -990,7 +1037,16 @@ async function nominate(
   last: number,
   candles: Candle[],
   sol: SolPriceHistory,
-): Promise<{ candidates: string[]; considered: number }> {
+): Promise<{ candidates: string[]; considered: number; dropped: number }> {
+  /**
+   * Nomination samples an upstream fault cost.
+   *
+   * Reported rather than swallowed because this list is written down: updates
+   * never re-nominate, and the cached path returns before nomination even
+   * runs, so a candidate list found while throttled would become the token's
+   * permanent answer.
+   */
+  const tally = { dropped: 0 };
   /**
    * The holder scan runs first because it also finds every pool, and the trade
    * sample needs to know which books to read.
@@ -1001,10 +1057,10 @@ async function nominate(
   const holders = scan.holders;
   const [sampled, big] = await Promise.all([
     stage("nominate:trades", () =>
-      nominees(venue, mint, first, last, scan.pools.map((p) => p.pool), sol),
+      nominees(venue, mint, first, last, scan.pools.map((p) => p.pool), sol, tally),
     ),
     stage("nominate:whales", () =>
-      bigTrades(venue, mint, candles, scan.pools.map((p) => p.pool), sol),
+      bigTrades(venue, mint, candles, scan.pools.map((p) => p.pool), sol, tally),
     ),
   ]);
 
@@ -1032,7 +1088,11 @@ async function nominate(
       candidates.push(w);
     }
   }
-  return { candidates: candidates.slice(0, BOARD_CANDIDATES), considered: gross.size };
+  return {
+    candidates: candidates.slice(0, BOARD_CANDIDATES),
+    considered: gross.size,
+    dropped: tally.dropped,
+  };
 }
 
 async function walletHistory(
@@ -1135,7 +1195,21 @@ async function walletHistory(
   const [walletName, token, supply] = await Promise.all([
     identify([wallet]).then((m) => m.get(wallet)?.name),
     tokenIdentity(mint),
-    tokenSupply(mint),
+    /**
+     * The only one of the three that was not already tolerant.
+     *
+     * `identify` and `tokenIdentity` swallow an upstream fault inside
+     * themselves, so a throttled `getTokenSupply` was the one read that could
+     * throw away a replay whose expensive half — the wallet's whole history
+     * and the chart — was already fetched and paid for.
+     *
+     * Zero is safe HERE and is not safe for the prices and balances elsewhere
+     * in this file, because zero is not a supply the caller can mistake for a
+     * measurement: `toMarketCap` in `WalletReplay` reads it as "no supply
+     * known" and leaves the candles at their prices, so the axis degrades from
+     * market cap to price rather than showing a market cap that is wrong.
+     */
+    optional(() => tokenSupply(mint), 0),
   ]);
 
   await remember(mint, interval, drawn.candles, token);
@@ -1196,6 +1270,18 @@ const GRAPH_READ_LIMIT = Number(process.env.HISTORY_GRAPH_READ ?? 8);
 const BOARD_ROWS = Number(process.env.HISTORY_BOARD_ROWS ?? 60);
 
 /**
+ * How much of a build may be lost to upstream faults and still be kept.
+ *
+ * A handful of candidates out of two hundred is the weather — the tolerance in
+ * `exactBoard` exists precisely so it costs a row rather than the request. A
+ * tenth of them is something else: at that point the ranking is describing the
+ * wallets that answered rather than the wallets that traded, and writing it to
+ * disk would freeze that into the token's permanent answer, since the stored
+ * state is also the seed every later update carries on from.
+ */
+const BOARD_DEGRADED = Number(process.env.HISTORY_BOARD_DEGRADED ?? 0.1);
+
+/**
  * An honest trader board on a token too busy to read whole.
  *
  * A sampled book does not give a small PnL, it gives a WRONG one: a wallet
@@ -1251,16 +1337,28 @@ async function walletSize(
   return count;
 }
 
+/**
+ * Reads every candidate, and says how many of them it could not read.
+ *
+ * The two loops below each tolerate an upstream fault per wallet, which is
+ * right — one row is worth less than the board. What was missing was the
+ * count. A build where two hundred wallets were throttled produced a board
+ * shaped exactly like one where those wallets had never traded, and the caller
+ * then wrote it to disk as the token's finished answer. `unread` is what lets
+ * `traderBoard` decline to keep a board that is mostly holes.
+ */
 async function exactBoard(
   mint: string,
   candidates: string[],
   priceAt: (ts: number) => number,
   /** Seeded book and cutoff, when updating rather than building. */
   carry?: { book: PositionBook; since: number },
-): Promise<{ book: PositionBook; fills: HistoryFill[] }> {
+): Promise<{ book: PositionBook; fills: HistoryFill[]; unread: number }> {
   const since = carry?.since ?? 0;
   const fills: HistoryFill[] = [];
   const CONCURRENCY = Number(process.env.HISTORY_BOARD_CONCURRENCY ?? 60);
+  /** Candidates lost to an upstream fault, in either phase. */
+  let unread = 0;
 
   /**
    * Measure every candidate first, then read only the ones worth reading.
@@ -1273,11 +1371,28 @@ async function exactBoard(
   for (let i = 0; i < candidates.length; i += CONCURRENCY) {
     await Promise.all(
       candidates.slice(i, i + CONCURRENCY).map(async (w) => {
-        try {
-          sizes.set(w, await walletSize(mint, w, since));
-        } catch {
-          sizes.set(w, 0);
-        }
+        /**
+         * A candidate that could not be probed costs a row, not the board.
+         *
+         * Kept tolerant deliberately, because the failure this file exists to
+         * stop cannot reach here: a key that is throttled or rejected fails
+         * the venue, the lifespan and the chart minutes earlier and the whole
+         * request says so. What is left is one blip among several hundred
+         * probes, and discarding a board that takes minutes to build over it
+         * helps nobody. `optional` is what makes tolerating it safe — a bug in
+         * this code still throws, where the bare catch it replaces recorded it
+         * as a wallet that has never touched the mint.
+         */
+        /**
+         * A negative fallback because zero is a real answer here — it is the
+         * probe's way of saying the wallet never touched the mint, and the
+         * filter below already drops it. Only a value no probe can return
+         * separates the wallet that has nothing from the wallet we failed to
+         * ask about, which is the whole distinction `unread` exists to keep.
+         */
+        const size = await optional(() => walletSize(mint, w, since), -1);
+        if (size < 0) unread += 1;
+        else sizes.set(w, size);
       }),
     );
   }
@@ -1296,19 +1411,30 @@ async function exactBoard(
 
   for (let i = 0; i < readable.length; i += CONCURRENCY) {
     const batch = await Promise.all(
-      readable.slice(i, i + CONCURRENCY).map(async (w) => {
-        try {
+      readable.slice(i, i + CONCURRENCY).map((w) =>
+        // Tolerated for the reason the probe above is, and now only for an
+        // upstream failure: one wallet that could not be read is one row
+        // short, where a bug reaching this line used to empty the board in
+        // silence.
+        optional<HistoryFill[] | null>(async () => {
           const activity = await walletActivity(mint, w, since);
           // Better absent than fabricated: a wallet whose sells were read and
           // whose buys were not ranks as a winner that never existed.
           if (activity.truncated) return [];
           return await walletFills(activity.txs, mint, w, priceAt);
-        } catch {
-          return [];
-        }
-      }),
+        }, null),
+      ),
     );
-    for (const got of batch) fills.push(...got);
+    for (const got of batch) {
+      // `null` is only ever the tolerated failure above; a wallet that was
+      // read and had no fills comes back as an empty array, and counting the
+      // two alike would make every quiet token look like an outage.
+      if (got === null) {
+        unread += 1;
+        continue;
+      }
+      fills.push(...got);
+    }
   }
 
   fills.sort((a, b) => a.ts - b.ts);
@@ -1323,7 +1449,7 @@ async function exactBoard(
       kind: f.kind,
     });
   }
-  return { book, fills };
+  return { book, fills, unread };
 }
 
 export async function reconstruct(
@@ -1385,7 +1511,10 @@ export async function reconstruct(
 
   const [token, supply] = await Promise.all([
     tokenIdentity(mint),
-    tokenSupply(mint),
+    // Tolerated for the reason `walletHistory` gives: a missing supply leaves
+    // the chart denominated in prices, where a substituted one would put a
+    // wrong market cap on every bar of it.
+    optional(() => tokenSupply(mint), 0),
   ]);
   const history: TokenHistory = {
     mint,
@@ -1460,7 +1589,30 @@ export async function traderBoard(
    */
   const sol = new SolPriceHistory();
   await sol.load(nowSec() - 3_600, nowSec());
-  const price = await spotPrice(venue, mint, sol);
+
+  /**
+   * The mark is read before anything else and it must not be able to take the
+   * board down with it.
+   *
+   * `spotPrice` throws rather than returning zero on a failed read, for a
+   * measured reason it documents — a zero mark reported the wallet at the top
+   * of this token's board as +$1,516,848 turned into -$414,126 — and that is
+   * not weakened here. It is caught HERE instead, because a board already on
+   * disk carries the price it was ranked at, so serving it is a mark that is
+   * an hour old rather than a mark that is a fiction.
+   *
+   * With nothing stored there is nothing honest to serve, so the fault is
+   * rethrown and the route says the price could not be read. Returning `null`
+   * would be the old lie in its other form: a token reported as having no
+   * traders because the key was throttled.
+   */
+  let price: number;
+  try {
+    price = await spotPrice(venue, mint, sol);
+  } catch (e) {
+    if (held && e instanceof UpstreamError) return held;
+    throw e;
+  }
 
   /**
    * A newly pinned wallet has to get past the cache, or pinning it does
@@ -1506,6 +1658,8 @@ export async function traderBoard(
    */
   let candidates = state?.candidates ?? [];
   let considered = state?.considered ?? 0;
+  /** Nomination samples lost to upstream faults; see the cache guard below. */
+  let nominationDropped = 0;
   const pinned = [...new Set([...(state?.pinned ?? []), ...pin])];
   let carry: { book: PositionBook; since: number } | undefined;
 
@@ -1537,12 +1691,13 @@ export async function traderBoard(
     }
     candidates = merged.slice(0, BOARD_CANDIDATES * 2);
     considered = Math.max(nominated.considered, state?.considered ?? 0);
+    nominationDropped = nominated.dropped;
   }
   // Pinned wallets survive the cap.
   for (const w of pinned) if (!candidates.includes(w)) candidates.push(w);
   if (candidates.length === 0) return held ?? null;
 
-  const { book, fills } = await stage("board", () =>
+  const { book, fills, unread } = await stage("board", () =>
     exactBoard(mint, candidates, priceAt, carry),
   );
 
@@ -1558,6 +1713,42 @@ export async function traderBoard(
   };
   next.names = state?.names ?? {};
   const board = await rank(mint, book, price, next, nowSec());
+
+  /**
+   * A build with too many holes in it is shown and not written down.
+   *
+   * Serving it is right — it is the best reading of the token available and it
+   * took minutes to produce — but `saveBlob` is the line where a reading turns
+   * into the token's recorded answer, and a board assembled while a tenth of
+   * its wallets were throttled is not that. The state is withheld with it, and
+   * for the stronger reason: an update seeds itself from those stored
+   * positions, so keeping them would carry the gap forward into every board
+   * this token ever gets rather than losing it on the next build.
+   *
+   * Flagged through `truncated`, which already means "a wallet that traded the
+   * token was left unread" and renders as the caveat this needs — the two
+   * causes differ but the warning the reader has to act on does not.
+   */
+  if (unread > candidates.length * BOARD_DEGRADED) {
+    board.truncated = true;
+    return board;
+  }
+
+  /**
+   * The same refusal for a degraded NOMINATION, which is the worse of the two.
+   *
+   * An unread wallet costs one row and is re-read next time. A nomination
+   * sample lost to a fault costs a CANDIDATE, and the candidate list is what
+   * gets written to `boardstate:` — after which updates carry it forward and
+   * never nominate again, and the cached path returns before nomination even
+   * runs. A board found while throttled would quietly become the token's
+   * permanent answer, so it is served and not recorded.
+   */
+  if (nominationDropped > 0) {
+    board.truncated = true;
+    return board;
+  }
+
   await saveBlob(key, board);
   await saveBlob(stateKey, next);
   return board;
@@ -1588,6 +1779,16 @@ async function rank(
     const found = await identify(missing);
     // Absent is recorded too, so an unnamed wallet is not looked up forever.
     for (const wallet of missing) {
+      /**
+       * Except an address the lookup never actually reached.
+       *
+       * Writing `{}` means "asked, and it has no name", and this map is
+       * persisted and never re-asked — so one throttled batch would make every
+       * wallet on the board permanently anonymous, which is the whole reason
+       * `identify` reports what it could not read rather than just what it
+       * found. Leaving it out costs one lookup next time and nothing else.
+       */
+      if (found.unread.has(wallet)) continue;
       const hit = found.get(wallet);
       known[wallet] = hit ? { name: hit.name, category: hit.category } : {};
     }

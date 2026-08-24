@@ -1,5 +1,6 @@
 import { config } from "./config";
 import { tradeFilter } from "./pool";
+import { rpcCall } from "./upstream";
 
 /**
  * How busy the book was, minute by minute, before anything is fetched.
@@ -28,45 +29,54 @@ export interface Density {
   total: number;
 }
 
+/**
+ * A probe that could not be read throws, and takes the map with it.
+ *
+ * The tempting alternative is a rate of zero, which is what this used to do,
+ * and it is the worst of the available lies. Zero does not mean "unknown" to
+ * anything downstream: it means the book was idle here, so the builder reads
+ * the bar with one small request instead of sampling it, declines to scale its
+ * volume, and — because `expectedSwaps` is also what decides a bar is
+ * suspiciously empty — never retries the hole. That is precisely the pathology
+ * measured on `ApZuxdpz`: a frozen price across hours of replay, cached.
+ *
+ * "Assume busy" is no better. `expectedSwaps` does not only choose a strategy;
+ * it multiplies a sampled bar's volume and becomes its printed trade count, so
+ * a fabricated rate puts a fabricated number on the chart either way.
+ *
+ * Failing here is also the cheapest place to fail. The map is built once, in
+ * parallel, before the hundreds of requests it plans — so a key that is being
+ * rate-limited says so in 500ms instead of after the whole chart has been
+ * drawn wrong.
+ */
 async function probe(
   pool: string,
   mint: string,
   from: number,
 ): Promise<{ t: number; rate: number }> {
-  try {
-    const res = await fetch(config.rpcUrl, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      signal: AbortSignal.timeout(20_000),
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: "density",
-        method: "getTransactionsForAddress",
-        params: [
-          pool,
-          {
-            transactionDetails: "signatures",
-            sortOrder: "asc",
-            limit: 1_000,
-            maxSupportedTransactionVersion: 0,
-            filters: { ...tradeFilter(mint), blockTime: { gte: from } },
-          },
-        ],
-      }),
-    });
-    if (!res.ok) return { t: from, rate: 0 };
-    const body = (await res.json()) as {
-      result?: { data?: { blockTime?: number }[] };
-    };
-    const data = body.result?.data ?? [];
-    if (data.length < 2) return { t: from, rate: 0 };
-    const span = (data[data.length - 1]?.blockTime ?? 0) - (data[0]?.blockTime ?? 0);
-    // A thousand signatures inside one second is a burst, not a rate anything
-    // can be planned from; treat the probe's own resolution as the floor.
-    return { t: from, rate: span > 0 ? data.length / span : data.length };
-  } catch {
-    return { t: from, rate: 0 };
-  }
+  const res = await rpcCall<{ data?: { blockTime?: number }[] }>(
+    config.rpcUrl,
+    "getTransactionsForAddress",
+    [
+      pool,
+      {
+        transactionDetails: "signatures",
+        sortOrder: "asc",
+        limit: 1_000,
+        maxSupportedTransactionVersion: 0,
+        filters: { ...tradeFilter(mint), blockTime: { gte: from } },
+      },
+    ],
+    20_000,
+  );
+  const data = res?.data ?? [];
+  // Fewer than two signatures is a real answer: nothing traded here, or so
+  // little that no span can be measured across it.
+  if (data.length < 2) return { t: from, rate: 0 };
+  const span = (data[data.length - 1]?.blockTime ?? 0) - (data[0]?.blockTime ?? 0);
+  // A thousand signatures inside one second is a burst, not a rate anything
+  // can be planned from; treat the probe's own resolution as the floor.
+  return { t: from, rate: span > 0 ? data.length / span : data.length };
 }
 
 export async function densityMap(
@@ -85,11 +95,41 @@ export async function densityMap(
   const span = Math.max(last - first, 1);
   const count = Math.max(1, Math.min(probes, PROBES));
   const step = span / count;
-  const points = await Promise.all(
+  /**
+   * A probe that fails is DROPPED, not fatal — but all of them failing is.
+   *
+   * This is the one read on every path, cold and warm, and forty of them fan
+   * out at once, so a bare `Promise.all` made a single timeout reject a whole
+   * build. On a first read of a busy token a timeout is ordinary rather than
+   * exceptional, which made the map the most brittle step in the chart.
+   *
+   * Dropping is safe in a way that inventing a rate is not: `expectedSwaps`
+   * integrates from each point to the NEXT one, whatever the gap, so a missing
+   * probe is simply covered by its measured neighbours. Substituting rate 0
+   * would instead be read as "the book was idle here", which is what made a
+   * sampled bar print a fabricated trade count and never get retried.
+   *
+   * Every probe failing is different: there is nothing to interpolate from, so
+   * the first fault is reported rather than a map of nothing being handed on.
+   */
+  const settled = await Promise.allSettled(
     Array.from({ length: count }, (_, i) => probe(pool, mint, Math.floor(first + i * step))),
   );
+  const points = settled.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+  if (points.length === 0) {
+    const failed = settled.find((r) => r.status === "rejected");
+    throw failed ? failed.reason : new Error("density map read nothing");
+  }
   points.sort((a, b) => a.t - b.t);
-  const total = points.reduce((sum, p) => sum + p.rate * step, 0);
+  /**
+   * Integrated across the gap each point actually covers rather than across a
+   * fixed `step`, which is the same number when every probe lands and the
+   * right one when some did not.
+   */
+  const total = points.reduce((sum, p, i) => {
+    const end = points[i + 1]?.t ?? last;
+    return sum + p.rate * Math.max(0, end - p.t);
+  }, 0);
   return { points, total };
 }
 
@@ -138,39 +178,38 @@ export async function countSwaps(
   let token: string | undefined;
 
   for (let page = 0; page <= Math.ceil(ceiling / 1_000); page += 1) {
-    try {
-      const res = await fetch(config.rpcUrl, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        signal: AbortSignal.timeout(20_000),
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: "count",
-          method: "getTransactionsForAddress",
-          params: [
-            pool,
-            {
-              transactionDetails: "signatures",
-              sortOrder: "asc",
-              limit: 1_000,
-              maxSupportedTransactionVersion: 0,
-              filters: { ...tradeFilter(mint), blockTime: { gte: from, lt: to } },
-              ...(token ? { paginationToken: token } : {}),
-            },
-          ],
-        }),
-      });
-      if (!res.ok) return { count, complete: false };
-      const body = (await res.json()) as {
-        result?: { data?: unknown[]; paginationToken?: string };
-      };
-      const data = body.result?.data ?? [];
-      count += data.length;
-      token = body.result?.paginationToken;
-      if (!token || data.length === 0) return { count, complete: true };
-    } catch {
-      return { count, complete: false };
-    }
+    const res = await rpcCall<{ data?: unknown[]; paginationToken?: string }>(
+      config.rpcUrl,
+      "getTransactionsForAddress",
+      [
+        pool,
+        {
+          transactionDetails: "signatures",
+          sortOrder: "asc",
+          limit: 1_000,
+          maxSupportedTransactionVersion: 0,
+          filters: { ...tradeFilter(mint), blockTime: { gte: from, lt: to } },
+          ...(token ? { paginationToken: token } : {}),
+        },
+      ],
+      20_000,
+    );
+    const data = res?.data ?? [];
+    count += data.length;
+    token = res?.paginationToken;
+    if (!token || data.length === 0) return { count, complete: true };
   }
+  /**
+   * `complete: false` now says one thing only: out of pages before out of
+   * swaps, so the window holds more than the ceiling and the caller should
+   * sample it. That is a real answer about the window and it is the one the
+   * builder degrades on gracefully.
+   *
+   * A failed read used to return this same shape, which handed the builder a
+   * "too big to read exactly" verdict it had no way to doubt — so a rate limit
+   * quietly turned a window that would have been exact into a sampled one, and
+   * then sent several hundred more requests at the same throttled key. It now
+   * throws instead.
+   */
   return { count, complete: false };
 }

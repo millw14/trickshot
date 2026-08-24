@@ -27,6 +27,30 @@ import bs58 from "bs58";
  * to "not a person" as the chain can say.
  */
 
+/**
+ * Whether a string is an address at all, checked in BYTES rather than letters.
+ *
+ * A Solana address is 32 bytes written in base58, which lands on 32–44
+ * characters — so `[1-9A-HJ-NP-Za-km-z]{32,44}` looks like the same test and
+ * is not. The character count is a consequence of the byte count, not a
+ * substitute for it: `sfEmsU1fDRhvxpCWxQyt7JDKKnZkt5NMeamgwY1kHyg4` is 44
+ * legal base58 characters that decode to 33 bytes, and the chain answers a
+ * request carrying it with `Invalid param: WrongSize`.
+ *
+ * That mattered because of where the rejection surfaced. The loose test passed
+ * the string through, the RPC call failed on it, and the page reported a
+ * malformed address as an upstream error — telling the reader to go and look
+ * at Helius over a typo in the box in front of them. Decoding here keeps the
+ * complaint where the mistake is, as a 400.
+ */
+export function isAddress(value: string): boolean {
+  try {
+    return bs58.decode(value).length === 32;
+  } catch {
+    return false;
+  }
+}
+
 /** ed25519: y² − x² = 1 + d·x²·y² over the field of order 2^255 − 19. */
 const P = 2n ** 255n - 19n;
 const D =

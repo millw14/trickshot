@@ -1,4 +1,11 @@
 import { config } from "./config";
+import {
+  faultFor,
+  faultForThrow,
+  optional,
+  rpcCall,
+  UpstreamError,
+} from "./upstream";
 
 /**
  * Names for addresses, where Helius knows one.
@@ -14,7 +21,14 @@ import { config } from "./config";
  *
  * Most addresses come back unknown, which is expected and fine: an unnamed
  * wallet keeps its address. Nothing here is load-bearing — a failed lookup
- * costs a label, never a number — so every error resolves to "no name".
+ * costs a label, never a number — so every UPSTREAM failure resolves to "no
+ * name". Only upstream: a bug in this file is not a wallet without a name and
+ * is left to travel.
+ *
+ * Resolving to "no name" is right for drawing a row and wrong for writing one
+ * down, so which addresses were never asked about is reported alongside the
+ * names rather than left to be inferred from their absence. See
+ * `IdentityReport`.
  *
  * The Wallet API is in beta and needs a paid plan; a free key answers 403.
  */
@@ -39,6 +53,25 @@ interface IdentityRow {
 }
 
 /**
+ * The names, and separately the addresses nobody ever got an answer about.
+ *
+ * A `Map`, so every existing caller reads it the way it always did. The extra
+ * set is for the one thing a plain map cannot express: an address that is
+ * missing because the API said it has no name, and an address that is missing
+ * because the request carrying it was throttled, are not the same fact.
+ *
+ * The difference matters wherever the answer is REMEMBERED. `history.ts`
+ * records a verdict for every address it asked about — `known[wallet] = {}`
+ * for the unnamed — and never asks again, so one 429 makes a board full of
+ * wallets permanently anonymous and persists that. An address in `unread` was
+ * not looked up; nothing is known about it either way, and nothing about it
+ * should be written down.
+ */
+export class IdentityReport extends Map<string, Identity> {
+  readonly unread = new Set<string>();
+}
+
+/**
  * Look up many addresses at once.
  *
  * Only addresses with an actual NAME come back in the map. The API also
@@ -48,8 +81,8 @@ interface IdentityRow {
  */
 export async function identify(
   addresses: string[],
-): Promise<Map<string, Identity>> {
-  const found = new Map<string, Identity>();
+): Promise<IdentityReport> {
+  const found = new IdentityReport();
   const unique = [...new Set(addresses)].filter(Boolean);
   if (unique.length === 0) return found;
 
@@ -59,21 +92,54 @@ export async function identify(
   }
 
   const pages = await Promise.all(
-    batches.map(async (batch) => {
+    // Per batch rather than around the whole set, so one throttled page does
+    // not cost the names on the pages that answered.
+    batches.map(async (batch): Promise<IdentityRow[]> => {
       try {
-        const res = await fetch(
-          `https://api.helius.xyz/v1/wallet/batch-identity?api-key=${config.apiKey}`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            signal: AbortSignal.timeout(15_000),
-            body: JSON.stringify({ addresses: batch }),
-          },
-        );
-        if (!res.ok) return [];
-        const body: unknown = await res.json();
+        let res: Response;
+        try {
+          res = await fetch(
+            `https://api.helius.xyz/v1/wallet/batch-identity?api-key=${config.apiKey}`,
+            {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              signal: AbortSignal.timeout(15_000),
+              body: JSON.stringify({ addresses: batch }),
+            },
+          );
+        } catch (e) {
+          throw faultForThrow(e, "batch-identity");
+        }
+        /**
+         * Classified even though the answer here is always "carry on without
+         * it": the 403 a free key gets is a plan that does not cover this
+         * endpoint and the 429 next to it is a key that is merely busy, and
+         * the two stop being the same silence the moment anyone looks.
+         */
+        if (!res.ok) {
+          throw new UpstreamError(
+            faultFor(res.status),
+            `${res.status} ${res.statusText}`.trim(),
+            "batch-identity",
+          );
+        }
+        let body: unknown;
+        try {
+          body = await res.json();
+        } catch (e) {
+          throw faultForThrow(e, "batch-identity");
+        }
         return Array.isArray(body) ? (body as IdentityRow[]) : [];
-      } catch {
+      } catch (e) {
+        /**
+         * Swallowed here rather than by `optional` so the addresses can be
+         * marked unread on the way past: carrying on without the names is
+         * still right, but the caller has to be able to tell that this batch
+         * never answered. Only upstream, for the reason at the top of the
+         * file — a bug is not a wallet without a name.
+         */
+        if (!(e instanceof UpstreamError)) throw e;
+        for (const address of batch) found.unread.add(address);
         return [];
       }
     }),
@@ -107,29 +173,17 @@ export interface TokenIdentity {
  * a list than `Ai66LHZG…` is.
  */
 export async function tokenIdentity(mint: string): Promise<TokenIdentity> {
-  try {
-    const res = await fetch(config.rpcUrl, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      signal: AbortSignal.timeout(15_000),
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: "identity",
-        method: "getAsset",
-        params: { id: mint },
-      }),
-    });
-    if (!res.ok) return {};
-    const body = (await res.json()) as {
-      result?: {
-        content?: {
-          metadata?: { name?: string; symbol?: string };
-          links?: { image?: string };
-          files?: { uri?: string; cdn_uri?: string; mime?: string }[];
-        };
+  // A token that cannot be named is drawn under its mint, which is what the
+  // caller would have had anyway. Never a reason to fail the chart.
+  return optional<TokenIdentity>(async () => {
+    const asset = await rpcCall<{
+      content?: {
+        metadata?: { name?: string; symbol?: string };
+        links?: { image?: string };
+        files?: { uri?: string; cdn_uri?: string; mime?: string }[];
       };
-    };
-    const content = body.result?.content;
+    }>(config.rpcUrl, "getAsset", { id: mint }, 15_000);
+    const content = asset?.content;
     /**
      * The CDN copy first, the original only as a fallback.
      *
@@ -145,7 +199,5 @@ export async function tokenIdentity(mint: string): Promise<TokenIdentity> {
       symbol: content?.metadata?.symbol,
       image: file?.cdn_uri ?? content?.links?.image ?? file?.uri,
     };
-  } catch {
-    return {};
-  }
+  }, {});
 }

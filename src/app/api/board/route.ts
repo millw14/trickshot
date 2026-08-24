@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
+import { isAddress } from "@/server/address";
 import { readOnly } from "@/server/config";
 import { indexed, traderBoard } from "@/server/history";
+import { bugMessage, describe, UpstreamError } from "@/server/upstream";
+import { SolPriceUnavailable } from "@/server/solPrice";
 
 /**
  * Who made and lost the most on a token.
@@ -24,7 +27,10 @@ export async function GET(request: Request) {
   // Without it the stored books are simply re-marked at the current price.
   // Re-reading every ranked wallet is the slow path, and the owner's to spend.
   const update = params.get("update") === "1" && !readOnly();
-  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) {
+  // Decoded, not counted — see `isAddress`. A 44-character string that is not
+  // 32 bytes is refused here rather than upstream, where it came back as a
+  // report that the chain had failed.
+  if (!isAddress(mint)) {
     return NextResponse.json({ error: "a valid mint is required" }, { status: 400 });
   }
 
@@ -44,10 +50,38 @@ export async function GET(request: Request) {
   try {
     const board = await traderBoard(mint, update);
     if (!board) {
-      return NextResponse.json({ error: "no trades found for this mint" }, { status: 404 });
+      /**
+       * Reached only when the chain WAS read and nobody came back: no pool
+       * holding the mint, or a pool nobody has traded. A read that failed
+       * throws instead and is answered below — this endpoint and the chart's
+       * were the two that reported a throttled key as a token with no trades.
+       */
+      return NextResponse.json(
+        { error: "no pool holding this mint has any trades to rank" },
+        { status: 404 },
+      );
     }
     return NextResponse.json(board);
   } catch (error) {
-    return NextResponse.json({ error: (error as Error).message }, { status: 500 });
+    /**
+     * A board is eighty seconds of reading, so it meets a rate limit more
+     * often than anything else here. Answering with the fault means the page
+     * can say to wait rather than claiming the token has no traders, and the
+     * 429 lets a caller that retries know to leave a gap.
+     */
+    if (error instanceof UpstreamError) {
+      const { status, message } = describe(error);
+      return NextResponse.json({ error: message }, { status });
+    }
+    /**
+     * The price feed is a second upstream, and not Helius. Its own message
+     * says so; sending it through the 500 path below would file it as a bug
+     * in here and hide the one fact that makes it actionable.
+     */
+    if (error instanceof SolPriceUnavailable) {
+      return NextResponse.json({ error: error.message }, { status: 502 });
+    }
+    // A bug in here is not a chain problem and must not be dressed up as one.
+    return NextResponse.json({ error: bugMessage(error) }, { status: 500 });
   }
 }

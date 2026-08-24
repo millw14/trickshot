@@ -1,5 +1,6 @@
 "use client";
 
+import bs58 from "bs58";
 import { useCallback, useState } from "react";
 import {
   fetchBoard,
@@ -350,7 +351,7 @@ export function HistoryReplay({
             on the page and drops further through the film overlay, and every
             error on the site is set the same way. */}
         {history?.error && (
-          <p className="mt-4 border-t border-line border-l-2 border-l-signal pt-3 pl-3 font-mono text-[11px] font-medium text-signal">
+          <p className="mt-4 max-w-[76ch] border-t border-line border-l-2 border-l-signal pt-3 pl-3 font-mono text-[11px] leading-relaxed font-medium text-signal">
             error: {history.error}
           </p>
         )}
@@ -361,7 +362,7 @@ export function HistoryReplay({
         <Panel label="status" bodyClassName="p-4">
           {loading && <Readout label="reading_chain" />}
           {history?.error && (
-            <p className="border-l-2 border-signal pl-3 font-mono text-[11px] font-medium text-signal">
+            <p className="max-w-[76ch] border-l-2 border-signal pl-3 font-mono text-[11px] leading-relaxed font-medium text-signal">
               error: {history.error}
             </p>
           )}
@@ -683,7 +684,7 @@ export function HistoryReplay({
             style, it is the page stating something untrue about the token.
           */}
           {board?.error && (
-            <p className="mt-3 border-l-2 border-signal bg-signal/5 px-3 py-2 font-mono text-[11px] font-medium text-signal">
+            <p className="mt-3 max-w-[76ch] border-l-2 border-signal bg-signal/5 px-3 py-2 font-mono text-[11px] leading-relaxed font-medium text-signal">
               board_failed: {board.error}
             </p>
           )}
@@ -816,9 +817,20 @@ function TokenMark({ image, symbol }: { image?: string; symbol?: string }) {
   );
 }
 
-/** Base58, 32-44 characters — the same shape the API insists on. */
+/**
+ * Base58 that decodes to 32 bytes — the same test the API applies.
+ *
+ * Counting characters instead accepts strings the API then refuses, so the box
+ * offers to look up a mint that cannot exist and the answer is a 400. Kept in
+ * step with `isAddress` in `src/server/address.ts`, which is the authority;
+ * this one only decides whether to offer the lookup.
+ */
 function isAddress(value: string): boolean {
-  return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value);
+  try {
+    return bs58.decode(value).length === 32;
+  } catch {
+    return false;
+  }
 }
 
 /** 1.8M, 12.4K — a swap count nobody wants to read digit by digit. */

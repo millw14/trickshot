@@ -2,7 +2,8 @@ import { config } from "./config";
 import { countSwaps, expectedSwaps, type Density } from "./density";
 import { accountKeys, tradeFilter, type TokenBalanceRow, type Venue } from "./pool";
 import { QUOTE_MINTS, WSOL_MINT } from "./mints";
-import type { SolPriceHistory } from "./solPrice";
+import { SolPriceUnavailable, type SolPriceHistory } from "./solPrice";
+import { rpcCall, UpstreamError } from "./upstream";
 
 /**
  * Candles, priced from the pool's own vaults.
@@ -123,6 +124,18 @@ export interface RawTx {
   };
 }
 
+/**
+ * One window of the pool's trades.
+ *
+ * An empty answer and a failed one are NOT the same thing, and conflating them
+ * is how a chart grows flat bars. A window that genuinely had no trades comes
+ * back as an empty `data` and is drawn as a flat bar; a window whose request
+ * failed throws, because the difference has to survive up to a caller that can
+ * act on it — and this file has two kinds of caller that act on it differently.
+ * `exactSwaps` and `spotPrice` let it out, because a partial answer from either
+ * is silently wrong. The bucket sweep catches it in `attempt` and marks the bar
+ * instead, because there one failure in several hundred is expected.
+ */
 async function read(
   pool: string,
   mint: string,
@@ -133,49 +146,53 @@ async function read(
     order?: "asc" | "desc";
     paginationToken?: string;
   },
-): Promise<{ data: RawTx[]; paginationToken?: string; ok: boolean }> {
+): Promise<{ data: RawTx[]; paginationToken?: string }> {
+  const res = await rpcCall<{ data?: RawTx[]; paginationToken?: string }>(
+    config.rpcUrl,
+    "getTransactionsForAddress",
+    [
+      pool,
+      {
+        transactionDetails: "full",
+        sortOrder: opts.order ?? "asc",
+        limit: opts.limit,
+        maxSupportedTransactionVersion: 0,
+        filters: { ...tradeFilter(mint), blockTime: { gte: opts.from, lt: opts.to } },
+        ...(opts.paginationToken ? { paginationToken: opts.paginationToken } : {}),
+      },
+    ],
+    25_000,
+  );
+  return { data: res?.data ?? [], paginationToken: res?.paginationToken };
+}
+
+/** One bucket read, with a failure carried rather than thrown. See `attempt`. */
+interface Page {
+  data: RawTx[];
+  ok: boolean;
+  /** Set when `ok` is false, so the sweep can report WHY it read nothing. */
+  fault?: UpstreamError;
+}
+
+/**
+ * The one place in this file where a failed read must not abort the request.
+ *
+ * A bar is nine sub-windows out of the several hundred the sweep runs at once,
+ * and one of them timing out is ordinary. Failing the whole chart over it would
+ * be worse than what already happens to that bar: it is retried, and if it
+ * fails again it is drawn from what was read and kept out of the cache. That
+ * machinery is why `ok` exists and it stays exactly as it was.
+ *
+ * What is new is that the fault travels with the page, so a sweep where
+ * EVERYTHING failed can say which upstream failure it was instead of handing
+ * back an empty chart that reads as a token nobody ever traded.
+ */
+async function attempt(run: () => Promise<{ data: RawTx[] }>): Promise<Page> {
   try {
-    const res = await fetch(config.rpcUrl, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      signal: AbortSignal.timeout(25_000),
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: "candles",
-        method: "getTransactionsForAddress",
-        params: [
-          pool,
-          {
-            transactionDetails: "full",
-            sortOrder: opts.order ?? "asc",
-            limit: opts.limit,
-            maxSupportedTransactionVersion: 0,
-            filters: { ...tradeFilter(mint), blockTime: { gte: opts.from, lt: opts.to } },
-            ...(opts.paginationToken ? { paginationToken: opts.paginationToken } : {}),
-          },
-        ],
-      }),
-    });
-    if (!res.ok) return { data: [], ok: false };
-    const body = (await res.json()) as {
-      result?: { data?: RawTx[]; paginationToken?: string };
-      error?: unknown;
-    };
-    /**
-     * An empty answer and a failed one are NOT the same thing, and conflating
-     * them is how a chart grows flat bars. A window that genuinely had no
-     * trades is a flat bar; a window whose request failed is a hole, and the
-     * difference has to survive up to the caller so it can retry and refuse to
-     * cache what it could not read.
-     */
-    if (body.error) return { data: [], ok: false };
-    return {
-      data: body.result?.data ?? [],
-      paginationToken: body.result?.paginationToken,
-      ok: true,
-    };
-  } catch {
-    return { data: [], ok: false };
+    return { data: (await run()).data, ok: true };
+  } catch (e) {
+    if (e instanceof UpstreamError) return { data: [], ok: false, fault: e };
+    throw e;
   }
 }
 
@@ -380,6 +397,16 @@ export async function exactSwaps(
 
   const pages = Math.ceil(EXACT_MAX / 1_000) + 1;
   for (let page = 0; page < pages; page += 1) {
+    /**
+     * A failed page throws out of here rather than ending the loop.
+     *
+     * It used to end it: a page that came back empty because the request failed
+     * left no pagination token, which is indistinguishable from the last page
+     * of the window, so the swaps read so far were returned as `complete`. That
+     * is the worst shape this function can return — the FIRST half of a window
+     * presented as all of it, with every bar after the failure drawn flat and
+     * then cached.
+     */
     const res = await read(venue.pool, mint, {
       from,
       to,
@@ -438,7 +465,7 @@ function bucketJobs(
   t: number,
   interval: number,
   density: Density,
-): { jobs: (() => Promise<{ data: RawTx[]; ok: boolean }>)[]; exact: boolean } {
+): { jobs: (() => Promise<Page>)[]; exact: boolean } {
   if (expectedSwaps(density, t, t + interval) <= EXACT_BUCKET) {
     return {
       jobs: [
@@ -453,12 +480,16 @@ function bucketJobs(
            * cached-out bars into 2,272ms. One over the threshold answers the
            * same question for 800KB.
            */
-          const page = await read(venue.pool, mint, {
-            from: t,
-            to: t + interval,
-            limit: EXACT_BUCKET + 1,
-          });
-          // Not full means we have the whole bar.
+          const page = await attempt(() =>
+            read(venue.pool, mint, {
+              from: t,
+              to: t + interval,
+              limit: EXACT_BUCKET + 1,
+            }),
+          );
+          // Not full means we have the whole bar. A failed read is not full
+          // either, and returns here carrying its fault rather than sending the
+          // bar down the sampling path to fail nine more times.
           if (page.data.length <= EXACT_BUCKET) return page;
           const spread = await pool(
             sampleJobs(venue, mint, t, interval),
@@ -467,6 +498,7 @@ function bucketJobs(
           return {
             data: spread.flatMap((p) => p.data),
             ok: spread.every((p) => p.ok),
+            fault: spread.find((p) => p.fault)?.fault,
           };
         },
       ],
@@ -483,18 +515,22 @@ function sampleJobs(
   mint: string,
   t: number,
   interval: number,
-): (() => Promise<{ data: RawTx[]; ok: boolean }>)[] {
+): (() => Promise<Page>)[] {
   const width = interval / SUBS;
   const jobs = Array.from({ length: SUBS }, (_, i) => () =>
-    read(venue.pool, mint, {
-      from: Math.floor(t + i * width),
-      to: Math.floor(t + (i + 1) * width),
-      limit: PER_SUB,
-    }),
+    attempt(() =>
+      read(venue.pool, mint, {
+        from: Math.floor(t + i * width),
+        to: Math.floor(t + (i + 1) * width),
+        limit: PER_SUB,
+      }),
+    ),
   );
   // The bar's true close, which no ascending sample can reach.
   jobs.push(() =>
-    read(venue.pool, mint, { from: t, to: t + interval, limit: 1, order: "desc" }),
+    attempt(() =>
+      read(venue.pool, mint, { from: t, to: t + interval, limit: 1, order: "desc" }),
+    ),
   );
   return jobs;
 }
@@ -560,27 +596,50 @@ export async function buildCandles(
    * which was most of the latency of clicking a wallet.
    */
   if (estimated <= EXACT_MAX) {
-    const t0 = Date.now();
-    const counted = await countSwaps(venue.pool, mint, from, to, EXACT_MAX);
-    if (DEBUG) {
-      console.log(
-        `[candles] counted=${counted.count} complete=${counted.complete} in ${Date.now() - t0}ms`,
-      );
-    }
-    if (counted.complete && counted.count > 0 && counted.count <= EXACT_MAX) {
-      const t1 = Date.now();
-      const read = await exactSwaps(venue, mint, from, to, sol);
-      if (DEBUG) console.log(`[candles] exact read ${read.swaps.length} swaps in ${Date.now() - t1}ms`);
-      if (read.complete && read.swaps.length > 0) {
-        return {
-          candles: toCandles(read.swaps, from, to, interval),
-          exact: true,
-          swaps: read.swaps,
-          read: read.swaps.length,
-          estimated: counted.count,
-          suspect: [],
-        };
+    /**
+     * A failure on the exact path is a fall-through, not an answer.
+     *
+     * Everything inside here is an ATTEMPT at a cheaper way to build the same
+     * window, and declining used to be how it failed: a `countSwaps` that could
+     * not finish came back `complete: false` and a partial `exactSwaps` failed
+     * the length-and-completeness gate, so either way the bucket sweep below
+     * built the window instead. The sweep is what this file is good at — it
+     * tolerates a failed bucket, reads the wrong-looking ones again, and marks
+     * whatever is still missing `suspect` so those bars are drawn but never
+     * cached, which is how a transient hole heals on the next request. Letting
+     * the throw out of here jumped over all of it and failed the whole chart
+     * over one bad request.
+     *
+     * Swallowing it cannot bring back the "no trades found" lie. A failure that
+     * is not transient fails the sweep too, and a sweep that read NOTHING
+     * rethrows the fault it collected rather than returning an empty chart.
+     */
+    try {
+      const t0 = Date.now();
+      const counted = await countSwaps(venue.pool, mint, from, to, EXACT_MAX);
+      if (DEBUG) {
+        console.log(
+          `[candles] counted=${counted.count} complete=${counted.complete} in ${Date.now() - t0}ms`,
+        );
       }
+      if (counted.complete && counted.count > 0 && counted.count <= EXACT_MAX) {
+        const t1 = Date.now();
+        const read = await exactSwaps(venue, mint, from, to, sol);
+        if (DEBUG) console.log(`[candles] exact read ${read.swaps.length} swaps in ${Date.now() - t1}ms`);
+        if (read.complete && read.swaps.length > 0) {
+          return {
+            candles: toCandles(read.swaps, from, to, interval),
+            exact: true,
+            swaps: read.swaps,
+            read: read.swaps.length,
+            estimated: counted.count,
+            suspect: [],
+          };
+        }
+      }
+    } catch (e) {
+      if (!(e instanceof UpstreamError)) throw e;
+      if (DEBUG) console.log(`[candles] exact path gave up: ${e.message}`);
     }
   }
 
@@ -609,9 +668,18 @@ export async function buildCandles(
   const seen = new Set<string>();
   const found = new Map<number, number>();
   const failed = new Set<number>();
+  /**
+   * The upstream failures of the current sweep, cleared alongside `failed`.
+   *
+   * A list rather than one slot because it is written from inside `sweep` and
+   * read after it: a plain `let` assigned only within a closure is narrowed by
+   * the compiler to the value it was last given HERE, which would make the
+   * check below look statically dead to anyone tidying up.
+   */
+  const faults: UpstreamError[] = [];
 
   const sweep = async (todo: number[]) => {
-    const jobs: (() => Promise<{ data: RawTx[]; ok: boolean }>)[] = [];
+    const jobs: (() => Promise<Page>)[] = [];
     const owner: number[] = [];
     for (const t of todo) {
       const planned = bucketJobs(venue, mint, t, interval, density);
@@ -630,7 +698,10 @@ export async function buildCandles(
 
     pages.forEach((page, i) => {
       const t = owner[i] as number;
-      if (!page.ok) failed.add(t);
+      if (!page.ok) {
+        failed.add(t);
+        if (page.fault) faults.push(page.fault);
+      }
       for (const raw of page.data) {
         // Both ends of a quiet bar can be the same transaction; counting it
         // twice would double that bar's volume and trade count.
@@ -655,8 +726,40 @@ export async function buildCandles(
   const retry = buckets.filter(suspicious);
   if (retry.length > 0) {
     failed.clear();
+    // Cleared with `failed` and for the same reason: only the second sweep's
+    // verdict counts, and a bar that failed once and read cleanly on the retry
+    // must not leave a fault behind for the check below to trip over.
+    faults.length = 0;
     if (DEBUG) console.log(`[candles] retrying ${retry.length} empty buckets`);
     await sweep(retry);
+  }
+
+  /**
+   * Nothing read and something faulted: report the failure, not the token.
+   *
+   * The suspect list below is the right answer while SOME of the window came
+   * back — those bars are drawn from what was read and kept out of the cache so
+   * they heal on the next request. When every request failed there is nothing
+   * to draw and nothing to distinguish this from a token that never traded,
+   * which is the one sentence this must never be allowed to become.
+   */
+  const fault = faults[0];
+  if (swaps.length === 0 && fault) throw fault;
+
+  /**
+   * The same sentence, reached through the price feed instead of the chain.
+   *
+   * A swap whose quote price is unknown is dropped rather than priced at zero,
+   * so a gap in the SOL history empties the chart exactly as a token with no
+   * trades does — and a PARTIAL Binance outage slips past the all-or-nothing
+   * guard in `load`, because some windows did answer. Nothing was read here
+   * and minutes were asked for that no window covered, which together mean the
+   * prices were missing rather than the trades.
+   */
+  if (swaps.length === 0 && sol.misses > 0) {
+    throw new SolPriceUnavailable(
+      new Error(`${sol.misses} minutes had no SOL price to value trades against`),
+    );
   }
 
   /**
@@ -728,5 +831,9 @@ export async function spotPrice(
     const swap = priceSwap(raw, venue, mint, sol);
     if (swap && swap.priceUsd > 0) return swap.priceUsd;
   }
+  // Zero only for a book whose last eight trades priced nothing. A read that
+  // FAILED throws instead of arriving here, because the measurement above is
+  // what a zero from this function costs: every open position marked to it is
+  // reported as a total loss.
   return 0;
 }

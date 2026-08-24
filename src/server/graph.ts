@@ -3,6 +3,7 @@ import { config } from "./config";
 import type { NormalizedTx } from "./decode/normalizeTx";
 import { identify } from "./identity";
 import { WSOL_MINT } from "./mints";
+import { optional, rpcCall, UpstreamError } from "./upstream";
 
 /**
  * The other wallets one wallet is operating with.
@@ -79,20 +80,17 @@ export interface WalletGraph {
   builtAt: number;
 }
 
+/**
+ * A read that says which of the two things happened.
+ *
+ * The graph is a sidebar and a replay that loses it is still a replay, so
+ * most of what it reads is optional — but not all of it, and which is which
+ * is decided at the call sites rather than here, because each gives up
+ * something different and only they know what is left to carry on with. Half
+ * the context history still draws a graph; half the account probe does not.
+ */
 async function rpc<T>(method: string, params: unknown): Promise<T | null> {
-  try {
-    const res = await fetch(config.rpcUrl, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      signal: AbortSignal.timeout(20_000),
-      body: JSON.stringify({ jsonrpc: "2.0", id: "graph", method, params }),
-    });
-    if (!res.ok) return null;
-    const body = (await res.json()) as { result?: T };
-    return body.result ?? null;
-  } catch {
-    return null;
-  }
+  return rpcCall<T>(config.rpcUrl, method, params, 20_000);
 }
 
 interface Edge {
@@ -242,19 +240,29 @@ async function contextTransactions(
   const out: unknown[] = [];
   let token: string | undefined;
   for (let page = 0; page < CONTEXT_PAGES; page += 1) {
-    const res = await rpc<{ data?: unknown[]; paginationToken?: string }>(
-      "getTransactionsForAddress",
-      [
-        wallet,
-        {
-          transactionDetails: "full",
-          sortOrder: "asc",
-          limit: 1_000,
-          maxSupportedTransactionVersion: 0,
-          filters: { status: "succeeded", blockTime: { gte: from, lt: to } },
-          ...(token ? { paginationToken: token } : {}),
-        },
-      ],
+    /**
+     * A page that could not be read ends the walk holding whatever came
+     * before it, exactly as an empty page does. Half a context window still
+     * draws a graph, and the pages already in hand are worth more than the
+     * failure is worth reporting.
+     */
+    const res = await optional(
+      () =>
+        rpc<{ data?: unknown[]; paginationToken?: string }>(
+          "getTransactionsForAddress",
+          [
+            wallet,
+            {
+              transactionDetails: "full",
+              sortOrder: "asc",
+              limit: 1_000,
+              maxSupportedTransactionVersion: 0,
+              filters: { status: "succeeded", blockTime: { gte: from, lt: to } },
+              ...(token ? { paginationToken: token } : {}),
+            },
+          ],
+        ),
+      null,
     );
     const data = res?.data ?? [];
     out.push(...data);
@@ -277,6 +285,21 @@ async function classify(
   peak: number,
 ): Promise<Related[]> {
   const addresses = candidates.map((c) => c.wallet);
+  /**
+   * The one read in this file that is not optional.
+   *
+   * Its answer is not a label on the graph, it IS the graph: existence is the
+   * first question asked of every candidate, so a probe that failed marked
+   * all of them "account does not exist" and left no linked wallets at all.
+   * The caller writes that report to the cache and reads it back on every
+   * later visit, which turns one 429 into a permanent, confident "this wallet
+   * operates alone" — the same lie as an empty trade list, told about a
+   * wallet instead of a token, and told once for good.
+   *
+   * So a failed probe produces no graph rather than an empty one. The route
+   * above already answers that with the fault and leaves the door open to try
+   * again. Names stay optional beside it, because a missing one costs a label.
+   */
   const [accounts, names] = await Promise.all([
     rpc<{ value?: ({ lamports?: number; data?: unknown } | null)[] }>(
       "getMultipleAccounts",
@@ -285,8 +308,23 @@ async function classify(
     identify(addresses),
   ]);
 
+  /**
+   * One entry per address, in order, is the whole contract of this method. A
+   * short or missing list is not an answer about these candidates and cannot
+   * be read as one — every address it fails to cover would be read below as
+   * an account that does not exist.
+   */
+  const probed = accounts?.value;
+  if (!probed || probed.length !== addresses.length) {
+    throw new UpstreamError(
+      "rpc",
+      `getMultipleAccounts answered for ${probed?.length ?? 0} of ${addresses.length} addresses`,
+      "getMultipleAccounts",
+    );
+  }
+
   return candidates.map((c, i) => {
-    const account = accounts?.value?.[i];
+    const account = probed[i];
     const known = names.get(c.wallet);
     const why: string[] = [];
     const tokens = c.edge.tokensFromSubject + c.edge.tokensToSubject;

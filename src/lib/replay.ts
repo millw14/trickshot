@@ -116,6 +116,31 @@ export interface TraderBoard {
 }
 
 /**
+ * Read a reply, keeping whatever the route said when it failed.
+ *
+ * On a failure the message IS the answer — whether to fix the key, to wait and
+ * retry, or to accept that the token has no book — so it is carried through
+ * exactly as sent rather than flattened into a status the page would have to
+ * translate back. The body is taken as text first because the thing that
+ * answers a bad request is not always the route: a proxy's own timeout page
+ * arrives as HTML, and `res.json()` on that rejects, which loses the failure
+ * altogether where every caller here expects a value with an `error` on it.
+ */
+async function received<T extends { error?: string }>(res: Response): Promise<T> {
+  const text = await res.text();
+  let body: T | undefined;
+  try {
+    body = JSON.parse(text) as T;
+  } catch {
+    // Not ours, so there is no sentence to keep and the status has to serve.
+  }
+  if (res.ok && body) return body;
+  const error =
+    body?.error ?? (res.ok ? "the reply could not be read" : `error ${res.status}`);
+  return { ...(body ?? {}), error } as T;
+}
+
+/**
  * Rebuild a token from the chain.
  *
  * Slow the first time — the chart is drawn from windows read across the
@@ -133,9 +158,7 @@ export async function fetchHistory(
   if (wallet) query.set("wallet", wallet);
   if (alongside.length > 0) query.set("with", alongside.join(","));
   const res = await fetch(`/api/history?${query}`, { cache: "no-store" });
-  const body = (await res.json()) as TokenHistory;
-  if (!res.ok) return { ...body, error: body.error ?? `error ${res.status}` };
-  return body;
+  return received<TokenHistory>(res);
 }
 
 /**
@@ -153,9 +176,7 @@ export async function fetchBoard(
   const query = new URLSearchParams({ mint });
   if (update) query.set("update", "1");
   const res = await fetch(`/api/board?${query}`, { cache: "no-store" });
-  const body = (await res.json()) as TraderBoard;
-  if (!res.ok) return { ...body, error: body.error ?? `error ${res.status}` };
-  return body;
+  return received<TraderBoard>(res);
 }
 
 /** A token this install has already reconstructed. */
@@ -230,7 +251,5 @@ export async function fetchRelated(
 ): Promise<RelatedReport | null> {
   const query = new URLSearchParams({ mint, wallet });
   const res = await fetch(`/api/related?${query}`, { cache: "no-store" });
-  const body = (await res.json()) as RelatedReport;
-  if (!res.ok) return { ...body, error: body.error ?? `error ${res.status}` };
-  return body;
+  return received<RelatedReport>(res);
 }
