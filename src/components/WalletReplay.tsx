@@ -59,6 +59,37 @@ const SPEEDS = [1, 2, 4, 8] as const;
 const ZOOMS = [1, 2, 4, 8] as const;
 
 /**
+ * The two fill colours, as hex for text and as channels for a gradient.
+ *
+ * In one place because the same fill is painted three times — the DOM label,
+ * the canvas label, and the wash behind both — and they had drifted apart:
+ * the live page said acid yellow for a buy while the recorded file said green.
+ * The whole value of the export is that the file matches the screen.
+ */
+const BUY = { hex: "#2fec2f", rgb: "47, 236, 47" } as const;
+const SELL = { hex: "#f61b5c", rgb: "246, 27, 92" } as const;
+
+/**
+ * The family the canvas draws in.
+ *
+ * Read off the same custom property the DOM uses rather than written out, so
+ * the recording cannot end up in a different face from the screen: the DOM
+ * stack includes `Martian Mono Fallback` (local Arial at size-adjust 157.02%)
+ * and a hand-written canvas stack that omits it draws visibly smaller. Cached,
+ * because this is called four times per frame.
+ */
+let monoCache: string | null = null;
+function mono(weight: number, px: number): string {
+  monoCache ??= (() => {
+    const held = getComputedStyle(document.documentElement)
+      .getPropertyValue("--font-mono-ui")
+      .trim();
+    return `${held ? `${held}, ` : ""}ui-monospace, "SF Mono", monospace`;
+  })();
+  return `${weight} ${px}px ${monoCache}`;
+}
+
+/**
  * Merge every `factor` bars into one.
  *
  * The open comes from the first bar in the group and the close from the last,
@@ -796,10 +827,14 @@ export function WalletReplay({
         return Math.max(0, 1 - (now - (f.outAt ?? now)) / 240);
       };
 
+      /* The recording is always full-motion, including for a reduced-motion
+         viewer. The CSS media query cannot reach this canvas, and the file is
+         a deliverable for other people's screens rather than a rendering of
+         this one. Gating it here would ship a wash-less clip to everybody. */
       for (const f of live) {
         const alpha = alphaOf(f);
         if (alpha <= 0) continue;
-        const tint = f.isBuy ? "53, 211, 153" : "255, 90, 90";
+        const tint = f.isBuy ? BUY.rgb : SELL.rgb;
         const glow = ctx.createRadialGradient(
           width / 2,
           height / 2,
@@ -823,21 +858,35 @@ export function WalletReplay({
         const y = (34 + f.slot * 42 + 26 - rise) * k;
 
         ctx.globalAlpha = alpha;
-        ctx.fillStyle = f.isBuy ? "#2fec2f" : "#f61b5c";
-        ctx.font = `800 ${26 * k}px "Martian Mono", ui-monospace, "SF Mono", monospace`;
+        ctx.fillStyle = f.isBuy ? BUY.hex : SELL.hex;
+        // Weight 700, not 800: only 400/500/700 are loaded, so an 800 request
+        // was already matching 700 — and would silently change size the day
+        // an 800 face was added.
+        ctx.font = mono(700, 26 * k);
         const head = `${usdCompact(f.usd)} ${f.isBuy ? "BUY" : "SELL"}`;
         const tail = ` (${capLabel(f.cap)}${asCap ? " MC" : ""})`;
         const headWidth = ctx.measureText(head).width;
-        ctx.font = `700 ${17 * k}px "Martian Mono", ui-monospace, "SF Mono", monospace`;
+        ctx.font = mono(700, 17 * k);
         const tailWidth = ctx.measureText(tail).width;
-        const left = width / 2 - (headWidth + tailWidth) / 2;
+        /* The cluster tag the DOM label already shows. Without it a folded
+           multi-wallet replay exported a file that could not say WHICH wallet
+           bought, which is the only thing that replay is for. */
+        const who = f.who ? ` ${f.who.slice(0, 4)}…${f.who.slice(-4)}` : "";
+        ctx.font = mono(700, 15 * k);
+        const whoWidth = who ? ctx.measureText(who).width : 0;
+        const left = width / 2 - (headWidth + tailWidth + whoWidth) / 2;
 
         ctx.textAlign = "left";
-        ctx.font = `800 ${26 * k}px "Martian Mono", ui-monospace, "SF Mono", monospace`;
+        ctx.font = mono(700, 26 * k);
         ctx.fillText(head, left, y);
         ctx.fillStyle = "#b4b4b4";
-        ctx.font = `700 ${17 * k}px "Martian Mono", ui-monospace, "SF Mono", monospace`;
+        ctx.font = mono(700, 17 * k);
         ctx.fillText(tail, left + headWidth, y);
+        if (who) {
+          ctx.fillStyle = "#8c8c8c";
+          ctx.font = mono(700, 15 * k);
+          ctx.fillText(who, left + headWidth + tailWidth, y);
+        }
         ctx.globalAlpha = 1;
       });
       ctx.textAlign = "left";
@@ -862,6 +911,27 @@ export function WalletReplay({
     const a = api.current;
     if (!a || !data || data.candles.length < 2) return;
     if (soundOn) await prepareSound();
+
+    /**
+     * The canvas has to be holding the real face before the first frame.
+     *
+     * `ctx.font` never triggers a font fetch and never retries, and the face
+     * loads with `display: swap` — a frame composited before the woff2 lands
+     * is baked into the MP4 in the fallback, and `measureText` then centres
+     * the label with the wrong metrics, so it is mis-shaped AND off-centre.
+     * `document.fonts.ready` alone is not enough: it resolves when no loads
+     * are pending, which is trivially true if nothing ever asked for the face.
+     * Load first, then wait. Raced rather than awaited outright, so a blocked
+     * font host cannot silently kill `generate_video`.
+     */
+    await Promise.race([
+      Promise.all([
+        document.fonts.load(mono(700, 26)),
+        document.fonts.load(mono(700, 17)),
+        document.fonts.load(mono(700, 15)),
+      ]).then(() => document.fonts.ready),
+      new Promise((r) => setTimeout(r, 1_500)),
+    ]);
 
     const first = a.chart.takeScreenshot();
     const width = first.width;
@@ -1038,6 +1108,47 @@ export function WalletReplay({
     void exportClip();
   }, [autoClip, chartBuilt, container, data, exportClip]);
 
+  /**
+   * Escape, and focus that starts and ends where it should.
+   *
+   * The only way out used to be a click on the backdrop — which is exactly
+   * where a cursor sits while someone drags out a screen-record region, so a
+   * stray click ended the take. It was also unclosable from a keyboard, and
+   * Tab walked straight into the page behind the scrim, where the focus ring
+   * is drawn underneath it and is genuinely invisible.
+   */
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    panel.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+        return;
+      }
+      if (e.key !== "Tab" || !panel.current) return;
+      const able = panel.current.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      const first = able[0];
+      const last = able[able.length - 1];
+      if (!first || !last) return;
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      opener?.focus?.();
+    };
+  }, [onClose]);
+
   const now: ReplayPoint | undefined = data?.points[Math.min(at, (data?.points.length ?? 1) - 1)];
   const up = (now?.total ?? 0) >= 0;
   const total = data?.candles.length ?? 0;
@@ -1048,7 +1159,12 @@ export function WalletReplay({
       onClick={onClose}
     >
       <div
-        className="my-auto w-full max-w-[1040px] rounded-md border border-line-strong bg-ink-900 p-4 sm:p-6"
+        ref={panel}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Wallet replay — ${label ?? wallet}`}
+        className="my-auto w-full max-w-[1040px] border border-line-strong bg-ink-900 p-4 outline-none sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
@@ -1099,11 +1215,14 @@ export function WalletReplay({
           <div ref={holder} className="w-full" style={{ height: 340 }} />
 
           {!data && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-ink-900">
-              <div
-                aria-hidden="true"
-                className="h-5 w-5 animate-spin rounded-full border-2 border-line-strong border-t-amber"
-              />
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-ink-900 px-6">
+              {/* The readout the app already owns, rather than a spinner: the
+                  spinner drew a round corner nothing else in the design has,
+                  on a track too faint to see, and Tailwind's `animate-spin` is
+                  not reduced-motion aware so it never stopped. */}
+              <div className="w-full max-w-[280px]">
+                <Readout label="reading_wallet" />
+              </div>
               <div className="font-mono text-[11px] tracking-[0.12em] text-tx3 uppercase">
                 reading this wallet&rsquo;s trades
               </div>
@@ -1125,8 +1244,8 @@ export function WalletReplay({
                   className={cx(
                     "replay-wash absolute inset-0",
                     f.isBuy
-                      ? "bg-[radial-gradient(ellipse_at_center,rgba(53,211,153,0.20),transparent_70%)]"
-                      : "bg-[radial-gradient(ellipse_at_center,rgba(255,90,90,0.20),transparent_70%)]",
+                      ? "bg-[radial-gradient(ellipse_at_center,rgba(47,236,47,0.20),transparent_70%)]"
+                      : "bg-[radial-gradient(ellipse_at_center,rgba(246,27,92,0.20),transparent_70%)]",
                   )}
                 />
               ))}
@@ -1153,8 +1272,12 @@ export function WalletReplay({
                         : "translate(-50%, -30px) scale(1)",
                 }}
                 className={cx(
-                  "replay-flash absolute font-mono text-[26px] leading-none font-black tracking-[-0.01em] whitespace-nowrap",
-                  f.isBuy ? "text-mint" : "text-signal",
+                  // font-bold, not font-black: only 400/500/700 are loaded, so
+                  // 900 was being synthesised. And the buy colour is `amber`,
+                  // matching what the canvas bakes into the file — `mint` is
+                  // acid yellow and made the live view disagree with the MP4.
+                  "replay-flash absolute font-mono text-[26px] leading-none font-bold tracking-[-0.01em] whitespace-nowrap",
+                  f.isBuy ? "text-amber" : "text-signal",
                 )}
               >
                 {usdCompact(f.usd)} {f.isBuy ? "BUY" : "SELL"}
@@ -1246,7 +1369,7 @@ export function WalletReplay({
               if (soundOn) void prepareSound();
               setPlaying((p) => !p);
             }}
-            className="cursor-pointer rounded-xs border border-line-strong px-3 py-1.5 font-mono text-[10px] tracking-[0.12em] text-tx2 uppercase hover:text-tx"
+            className="cursor-pointer border border-line-strong px-3 py-1.5 font-mono text-[10px] tracking-[0.12em] text-tx2 uppercase hover:text-tx"
           >
             {playing ? "pause" : "play"}
           </button>
@@ -1264,7 +1387,7 @@ export function WalletReplay({
                   .finally(() => setFindingRelated(false));
               }}
               disabled={findingRelated}
-              className="cursor-pointer rounded-xs border border-line-strong px-2.5 py-1.5 font-mono text-[10px] tracking-[0.1em] text-tx2 uppercase hover:text-tx disabled:opacity-40"
+              className="cursor-pointer border border-line-strong px-2.5 py-1.5 font-mono text-[10px] tracking-[0.1em] text-tx2 uppercase hover:text-tx disabled:cursor-default disabled:border-line disabled:bg-transparent disabled:text-tx3"
             >
               {findingRelated
                 ? "looking…"
@@ -1279,7 +1402,7 @@ export function WalletReplay({
               type="button"
               onClick={() => setSpeed(s)}
               className={cx(
-                "cursor-pointer rounded-xs border px-2 py-1.5 font-mono text-[10px] uppercase",
+                "cursor-pointer border px-2 py-1.5 font-mono text-[10px] uppercase",
                 speed === s
                   ? "border-amber/40 bg-amber/10 text-amber"
                   : "border-line-strong text-tx3 hover:text-tx2",
@@ -1311,7 +1434,7 @@ export function WalletReplay({
                 disabled={!raw}
                 title={`${barLabel((raw?.interval ?? 15) * z)} bars`}
                 className={cx(
-                  "cursor-pointer rounded-xs border px-2 py-1.5 font-mono text-[10px] tracking-[0.1em] uppercase disabled:opacity-40",
+                  "cursor-pointer border px-2 py-1.5 font-mono text-[10px] tracking-[0.1em] uppercase disabled:cursor-default disabled:border-line disabled:bg-transparent disabled:text-tx3",
                   zoom === z
                     ? "border-amber/40 bg-amber/10 text-amber"
                     : "border-line-strong text-tx3 hover:text-tx2",
@@ -1331,7 +1454,7 @@ export function WalletReplay({
             }}
             title="A till on a sell, a thump on a buy, a fanfare every $20K made and a drop every $20K given back"
             className={cx(
-              "cursor-pointer rounded-xs border px-2 py-1.5 font-mono text-[10px] tracking-[0.1em] uppercase",
+              "cursor-pointer border px-2 py-1.5 font-mono text-[10px] tracking-[0.1em] uppercase",
               soundOn
                 ? "border-amber/40 bg-amber/10 text-amber"
                 : "border-line-strong text-tx3 hover:text-tx2",
@@ -1344,7 +1467,7 @@ export function WalletReplay({
             onClick={() => setAutoPlay(!autoPlay)}
             title="Start over at the end instead of holding on the last bar"
             className={cx(
-              "cursor-pointer rounded-xs border px-2 py-1.5 font-mono text-[10px] tracking-[0.1em] uppercase",
+              "cursor-pointer border px-2 py-1.5 font-mono text-[10px] tracking-[0.1em] uppercase",
               autoPlay
                 ? "border-amber/40 bg-amber/10 text-amber"
                 : "border-line-strong text-tx3 hover:text-tx2",
@@ -1360,7 +1483,7 @@ export function WalletReplay({
             }}
             title="Flash and float each fill as it lands"
             className={cx(
-              "cursor-pointer rounded-xs border px-2 py-1.5 font-mono text-[10px] tracking-[0.1em] uppercase",
+              "cursor-pointer border px-2 py-1.5 font-mono text-[10px] tracking-[0.1em] uppercase",
               effectsOn
                 ? "border-amber/40 bg-amber/10 text-amber"
                 : "border-line-strong text-tx3 hover:text-tx2",
@@ -1377,7 +1500,7 @@ export function WalletReplay({
                 ? `Play it through and save the chart as ${container.ext.toUpperCase()}`
                 : "This browser cannot record video"
             }
-            className="cursor-pointer rounded-xs border border-mint/40 bg-mint/10 px-2.5 py-1.5 font-mono text-[10px] tracking-[0.1em] text-mint uppercase disabled:opacity-40"
+            className="cursor-pointer border border-mint/40 bg-mint/10 px-2.5 py-1.5 font-mono text-[10px] tracking-[0.1em] text-mint uppercase disabled:cursor-default disabled:border-line disabled:bg-transparent disabled:text-tx3"
           >
             {clipping !== null ? "recording…" : "export clip"}
           </button>
@@ -1388,7 +1511,7 @@ export function WalletReplay({
                 type="button"
                 onClick={() => setMode(m)}
                 className={cx(
-                  "cursor-pointer rounded-xs border px-2 py-1.5 font-mono text-[10px] tracking-[0.1em] uppercase",
+                  "cursor-pointer border px-2 py-1.5 font-mono text-[10px] tracking-[0.1em] uppercase",
                   mode === m
                     ? "border-amber/40 bg-amber/10 text-amber"
                     : "border-line-strong text-tx3 hover:text-tx2",
@@ -1452,7 +1575,7 @@ export function WalletReplay({
                       "inferred from funding and timing; it is not proof of common " +
                       "ownership."
                     }
-                    className="cursor-help rounded-xs border border-line-strong px-1.5 py-0.5 font-mono text-[9px] tracking-[0.1em] text-tx3 uppercase"
+                    className="cursor-help border border-line-strong px-1.5 py-0.5 font-mono text-[9px] tracking-[0.1em] text-tx3 uppercase"
                   >
                     what is this
                   </span>
@@ -1474,7 +1597,7 @@ export function WalletReplay({
                   return (
                     <label
                       key={r.wallet}
-                      className="mt-2 flex cursor-pointer flex-wrap items-start gap-x-3 gap-y-1 rounded-xs border border-line px-3 py-2 hover:bg-ink-800"
+                      className="mt-2 flex cursor-pointer flex-wrap items-start gap-x-3 gap-y-1 border border-line px-3 py-2 hover:bg-ink-800"
                     >
                       <input
                         type="checkbox"
@@ -1521,7 +1644,7 @@ export function WalletReplay({
                 })}
 
                 {folded.size > 0 && (
-                  <p className="mt-3 rounded-xs border border-amber/30 bg-amber/5 px-3 py-2 font-mono text-[10.5px] tracking-[0.1em] text-amber uppercase">
+                  <p className="mt-3 border border-amber/30 bg-amber/5 px-3 py-2 font-mono text-[10.5px] tracking-[0.1em] text-amber uppercase">
                     {alongside.length === folded.size
                       ? `replaying as one position — the chart, the markers and the PnL above cover all ${folded.size + 1} wallets`
                       : "reloading the replay with these wallets…"}

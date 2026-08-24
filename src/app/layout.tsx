@@ -50,7 +50,7 @@ export default function RootLayout({
           aria-hidden
           className="grain scanlines pointer-events-none fixed inset-0 z-50"
         />
-        <main className="relative z-10 mx-auto w-full max-w-[1200px] px-4 sm:px-6">
+        <main className="relative mx-auto w-full max-w-[1200px] px-4 sm:px-6">
           {children}
         </main>
         <Analytics />

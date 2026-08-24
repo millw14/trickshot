@@ -119,7 +119,7 @@ export function HistoryReplay({
         the open token. A link to `/` cannot: it is the same route, so the state
         holding the token survives the navigation.
       */}
-      <header className="relative mb-7 pt-10 pb-2">
+      <header className="relative isolate mb-7 pt-10 pb-2">
         {/*
           The backdrop. Concentric rings behind the wordmark, masked to fade
           before they reach the edge so nothing has to line up with the layout
@@ -231,7 +231,7 @@ export function HistoryReplay({
                 }
                 spellCheck={false}
                 autoComplete="off"
-                className="min-w-0 border border-line-strong bg-ink-900 px-3 py-2.5 font-mono text-[12px] text-tx placeholder:text-tx3 focus:border-amber focus:outline-none"
+                className="min-w-0 border border-line-strong bg-ink-900 px-3 py-2.5 font-mono text-[12px] text-tx placeholder:text-tx3 focus:border-amber"
               />
             </label>
             <label className="flex min-w-0 flex-1 flex-col gap-1.5">
@@ -239,7 +239,7 @@ export function HistoryReplay({
                 &gt; wallet_address
                 {/* Optional for `build`, required for the one-shot — said here
                     rather than only in a disabled button nobody can hover. */}
-                <span className="text-tx3/70">required_for_video</span>
+                <span className="text-tx3">required_for_video</span>
               </span>
               <input
                 value={wallet}
@@ -247,7 +247,7 @@ export function HistoryReplay({
                 placeholder="whose trades to replay"
                 spellCheck={false}
                 autoComplete="off"
-                className="min-w-0 border border-line-strong bg-ink-900 px-3 py-2.5 font-mono text-[12px] text-tx placeholder:text-tx3 focus:border-amber focus:outline-none"
+                className="min-w-0 border border-line-strong bg-ink-900 px-3 py-2.5 font-mono text-[12px] text-tx placeholder:text-tx3 focus:border-amber"
               />
             </label>
           </div>
@@ -264,14 +264,14 @@ export function HistoryReplay({
               onClick={() => void load(undefined, true)}
               disabled={loading || !mint.trim() || !wallet.trim()}
               title="Rebuild the token, replay this wallet on it, and save the clip — all of it without stopping"
-              className="cursor-pointer border border-mint bg-mint/15 px-5 py-2.5 font-mono text-[10px] tracking-[0.12em] text-mint uppercase transition-colors hover:bg-mint/25 disabled:cursor-default disabled:border-line-strong disabled:bg-transparent disabled:text-tx3"
+              className="cursor-pointer border border-mint bg-mint/15 px-5 py-2.5 font-mono text-[10px] tracking-[0.12em] text-mint uppercase transition-colors hover:bg-mint/25 disabled:cursor-default disabled:border-mint/25 disabled:bg-transparent disabled:text-mint/40"
             >
               {loading ? "working…" : "generate_video"}
             </button>
             <button
               type="submit"
               disabled={loading || !mint.trim()}
-              className="cursor-pointer border border-line-strong px-5 py-2.5 font-mono text-[10px] tracking-[0.12em] text-tx2 uppercase transition-colors hover:border-amber hover:text-amber disabled:cursor-default disabled:opacity-40"
+              className="cursor-pointer border border-line-strong px-5 py-2.5 font-mono text-[10px] tracking-[0.12em] text-tx2 uppercase transition-colors hover:border-amber hover:text-amber disabled:cursor-default disabled:border-line disabled:bg-transparent disabled:text-tx3"
             >
               {loading ? "loading…" : readOnly ? "open" : "build_only"}
             </button>
@@ -327,12 +327,12 @@ export function HistoryReplay({
                 type="button"
                 onClick={() => void load(t.mint)}
                 title={t.mint}
-                className="group flex cursor-pointer items-center gap-3 rounded-md border border-line bg-ink-800 p-3 text-left transition-colors hover:border-line-strong hover:bg-ink-700 focus-visible:border-amber/50 focus-visible:outline-none"
+                className="group flex cursor-pointer items-center gap-3 border border-line bg-ink-800 p-3 text-left transition-colors hover:border-line-strong hover:bg-ink-700 focus-visible:border-amber"
               >
                 <TokenMark image={t.image} symbol={t.symbol ?? t.name} />
                 <span className="flex min-w-0 flex-1 flex-col gap-1">
                   <span className="flex min-w-0 items-baseline gap-2">
-                    <span className="truncate font-display text-[15px] font-semibold text-tx">
+                    <span className="truncate font-mono text-[13px] font-bold tracking-[-0.01em] text-tx">
                       {t.name ?? t.symbol ?? "Unnamed"}
                     </span>
                     {t.symbol && t.name && (
@@ -364,7 +364,7 @@ export function HistoryReplay({
                 onClick={back}
                 aria-label="Back to all tokens"
                 title="Back to all tokens"
-                className="-ml-1 cursor-pointer rounded-xs p-1 text-tx3 transition-colors hover:text-tx"
+                className="-ml-1 cursor-pointer p-1 text-tx3 transition-colors hover:text-tx"
               >
                 <svg
                   aria-hidden="true"
@@ -379,7 +379,7 @@ export function HistoryReplay({
                   <path d="M10 3 5 8l5 5" />
                 </svg>
               </button>
-              <span className="font-display text-[18px] font-semibold text-tx">
+              <span className="font-mono text-[17px] font-bold tracking-[-0.02em] text-tx">
                 {history.name ?? history.symbol}
               </span>
               {history.name && history.symbol && (
@@ -419,7 +419,7 @@ export function HistoryReplay({
                   .finally(() => setUpdating(false));
               }}
               disabled={updating || ranking}
-              className="cursor-pointer rounded-xs border border-line-strong px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] text-tx2 uppercase hover:text-tx disabled:opacity-40"
+              className="cursor-pointer border border-line-strong px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] text-tx2 uppercase hover:text-tx disabled:cursor-default disabled:border-line disabled:bg-transparent disabled:text-tx3"
             >
               {updating ? "updating…" : "update"}
             </button>
@@ -437,7 +437,7 @@ export function HistoryReplay({
               onChange={(e) => setQuery(e.target.value)}
               placeholder="filter by address or name"
               spellCheck={false}
-              className="w-full rounded-xs border border-line-strong bg-ink-900 px-3 py-2 font-mono text-[12px] text-tx placeholder:text-tx3"
+              className="w-full border border-line-strong bg-ink-900 px-3 py-2 font-mono text-[12px] text-tx placeholder:text-tx3"
             />
             {query.trim() && found === 0 && (
               /**
@@ -446,7 +446,7 @@ export function HistoryReplay({
                * never make it onto one. Replaying works for any address, so an
                * empty search offers that rather than a dead end.
                */
-              <div className="mt-2 flex flex-wrap items-center gap-3 rounded-xs border border-line px-3 py-2">
+              <div className="mt-2 flex flex-wrap items-center gap-3 border border-line px-3 py-2">
                 <span className="font-mono text-[11px] text-tx3">
                   {isAddress(query.trim())
                     ? "Not on this board — it may not have been among the wallets read."
@@ -456,7 +456,7 @@ export function HistoryReplay({
                   <button
                     type="button"
                     onClick={() => setPlaying({ wallet: query.trim() })}
-                    className="cursor-pointer rounded-xs border border-amber/40 bg-amber/10 px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] text-amber uppercase"
+                    className="cursor-pointer border border-amber/40 bg-amber/10 px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] text-amber uppercase"
                   >
                     replay it anyway
                   </button>
@@ -481,6 +481,16 @@ export function HistoryReplay({
               onPlay={(w, n) => setPlaying({ wallet: w, label: n })}
             />
           </div>
+          {/*
+            A failed board fetch used to fall through to the empty state and
+            claim "no wallets with a known cost basis" — which is not a missing
+            style, it is the page stating something untrue about the token.
+          */}
+          {board?.error && (
+            <p className="mt-3 border-l-2 border-signal bg-signal/5 px-3 py-2 font-mono text-[11px] font-medium text-signal">
+              board_failed: {board.error}
+            </p>
+          )}
           {board?.truncated && (
             <p className="mt-2 font-mono text-[10px] tracking-[0.1em] text-amber uppercase">
               Top traders and worst traders list may be inaccurate — demo

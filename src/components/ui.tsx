@@ -33,7 +33,7 @@ export function Panel({
   className?: string;
 }) {
   return (
-    <div className={cx("rounded-md border border-line bg-ink-800", className)}>
+    <div className={cx("border border-line bg-ink-800", className)}>
       {children}
     </div>
   );
@@ -82,7 +82,7 @@ export function Copy({ value, label }: { value: string; label?: string }) {
       title={title}
       aria-label={title}
       className={cx(
-        "inline-flex shrink-0 cursor-pointer items-center justify-center rounded-xs border p-1",
+        "inline-flex shrink-0 cursor-pointer items-center justify-center border p-1",
         state === "done"
           ? "border-mint/40 text-mint"
           : state === "failed"
@@ -190,7 +190,7 @@ export function PlayButton({
       onClick={onClick}
       title={label}
       aria-label={label}
-      className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-xs border border-amber/40 bg-amber/10 p-1 text-amber hover:bg-amber/20"
+      className="inline-flex shrink-0 cursor-pointer items-center justify-center border border-amber/40 bg-amber/10 p-1 text-amber hover:bg-amber/20"
     >
       <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="currentColor">
         <path d="M5 3.5v9a.5.5 0 0 0 .77.42l7-4.5a.5.5 0 0 0 0-.84l-7-4.5A.5.5 0 0 0 5 3.5Z" />

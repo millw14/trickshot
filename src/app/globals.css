@@ -66,6 +66,94 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Tabular figures.
+
+   Used on every number that sits in a column, and it had never existed as a
+   rule — Tailwind's utility is `tabular-nums`, so `.tnum` matched nothing at
+   thirteen call sites and the columns only lined up because the face happens
+   to be monospaced. Defined here rather than swapped at those sites, so the
+   class the codebase already reads as "this column lines up" is the one that
+   does it. */
+.tnum {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* ------------------------------------------------------------------- base */
+
+/* One focus ring for everything.
+   Only three focus declarations existed, and the two that opted out of the
+   UA ring replaced it with a hairline border change too faint to see. Inside
+   the replay modal the default ring is drawn UNDER the scrim, so a keyboard
+   user had no indicator at all. Declared globally, before anything sets
+   `appearance-none` on a control and removes the last one it had. */
+:focus-visible {
+  outline: 1px solid var(--color-amber);
+  outline-offset: 2px;
+}
+
+/* The display face is a spray texture with one weight drawn.
+   Asking for a bold synthesises it — a smeared double-strike, applied in the
+   markup to user-supplied token names full of digits. This makes that
+   impossible rather than relying on every call site remembering. */
+.font-display {
+  font-weight: 400;
+  font-synthesis: none;
+}
+
+/* Squared-off controls.
+   These three are drawn by the platform and never read `--radius-*`, so the
+   zeroed radius scale did not reach them. They are also the controls a hand
+   actually lands on, which is where a rounded corner is most obvious. */
+input[type="range"] {
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 2px;
+  background: var(--color-line-strong);
+}
+
+input[type="range"]::-moz-range-track {
+  height: 2px;
+  background: var(--color-line-strong);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 4px;
+  height: 14px;
+  margin-top: -6px;
+  border: 0;
+  border-radius: 0;
+  background: var(--color-amber);
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 4px;
+  height: 14px;
+  border: 0;
+  border-radius: 0;
+  background: var(--color-amber);
+}
+
+input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-ink-900);
+}
+
+input[type="checkbox"]:checked {
+  border-color: var(--color-amber);
+  background: var(--color-amber);
+}
+
 /* ---------------------------------------------------------------- textures */
 
 /* Film grain.
@@ -274,6 +362,15 @@ body {
   .replay-flash {
     transition: opacity 240ms ease-out;
     transform: translate(-50%, 0) !important;
+  }
+
+  /* `.replay-wash` animates FROM opacity 0 with `forwards` and declares no
+     base opacity of its own, so `animation: none` alone would leave it fully
+     on — a permanent full-strength wash over the chart, the exact opposite of
+     what this query is for. Both declarations are load-bearing. */
+  .replay-wash {
+    animation: none;
+    opacity: 0;
   }
 
   .grain::after,
