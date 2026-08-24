@@ -540,7 +540,7 @@ export function PlayButton({
       onClick={onClick}
       title={label}
       aria-label={label}
-      className="inline-flex shrink-0 cursor-pointer items-center justify-center border border-amber/40 bg-amber/10 p-1 text-amber transition-colors hover:bg-amber/20"
+      className="inline-flex shrink-0 cursor-pointer items-center justify-center border border-amber/70 bg-amber/10 p-1 text-amber transition-colors hover:bg-amber/20"
     >
       <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="currentColor">
         <path d="M5 3.5v9a.5.5 0 0 0 .77.42l7-4.5a.5.5 0 0 0 0-.84l-7-4.5A.5.5 0 0 0 5 3.5Z" />
@@ -563,6 +563,19 @@ export function PlayButton({
  * notify local subscribers directly.
  */
 const listeners = new Map<string, Set<() => void>>();
+
+/**
+ * What this session has decided, when the browser will not remember it.
+ *
+ * `localStorage` throws outright in a private window and anywhere site data is
+ * blocked, and both the read and the write used to swallow that and fall back
+ * to the default — so a toggle could never change: the write failed, the
+ * re-read threw, and the default came straight back. For the sound and effects
+ * flags that is a preference that will not stick, which is tolerable. For the
+ * boot gate, whose `entered` flag is exactly this, it is a door that never
+ * opens and a site nobody in a private window can use at all.
+ */
+const memory = new Map<string, boolean>();
 
 function subscribeTo(key: string) {
   return (onChange: () => void) => {
@@ -587,11 +600,12 @@ export function useStoredFlag(
   const read = () => {
     try {
       const held = localStorage.getItem(key);
-      return held === null ? fallback : held === "1";
+      if (held !== null) return held === "1";
     } catch {
-      // Private windows and blocked site data throw on access.
-      return fallback;
+      // Private windows and blocked site data throw outright on access; what
+      // this session has decided is the next best answer.
     }
+    return memory.get(key) ?? fallback;
   };
 
   const value = useSyncExternalStore(subscribeTo(key), read, () => fallback);
@@ -599,10 +613,13 @@ export function useStoredFlag(
   return [
     value,
     (next: boolean) => {
+      // Recorded in memory FIRST, and unconditionally. This is the line that
+      // makes a toggle work at all where the browser refuses to persist it.
+      memory.set(key, next);
       try {
         localStorage.setItem(key, next ? "1" : "0");
       } catch {
-        // A preference that cannot be stored still applies to this session.
+        // Nothing to do: it still applies for as long as this page is open.
       }
       for (const listener of listeners.get(key) ?? []) listener();
     },

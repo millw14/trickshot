@@ -1491,7 +1491,7 @@ export function WalletReplay({
                 /* The destructive control in this modal, and it used to be the
                    quietest thing on screen while sitting next to a bright
                    amber progress bar. */
-                className="cursor-pointer border border-signal/50 px-2 py-1 font-mono text-[10px] tracking-[0.12em] text-signal uppercase transition-colors hover:bg-signal/10"
+                className="cursor-pointer border border-signal px-2 py-1 font-mono text-[10px] tracking-[0.12em] text-signal uppercase transition-colors hover:bg-signal/10"
               >
                 abort
               </button>
@@ -1788,7 +1788,7 @@ export function WalletReplay({
                       "inferred from funding and timing; it is not proof of common " +
                       "ownership."
                     }
-                    className="cursor-help border border-spray/40 px-1.5 py-0.5 font-mono text-[9px] tracking-[0.1em] text-spray/80 lowercase"
+                    className="cursor-help border border-spray/60 px-1.5 py-0.5 font-mono text-[9px] tracking-[0.1em] text-spray lowercase"
                   >
                     [ ? ]
                   </span>
