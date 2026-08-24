@@ -6,3 +6,6 @@ next-env.d.ts
 *.tsbuildinfo
 .trickshot-cache/
 .vercel
+
+# Local convenience script; reads .env.local, contains no secret of its own.
+set-vercel-env.ps1
